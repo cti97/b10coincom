@@ -1335,6 +1335,24 @@ func (c *Chain) PutLock(rec store.LockRecord) error {
 	return c.store.PutLock(rec)
 }
 
+// PutLockProof records the evidence a lock rests on - the block bytes and the
+// polka - so a restarted seat can RE-PROPOSE its locked block instead of
+// prevoting nil forever against a quorum it is part of (audit 2026-11-30, F-3).
+// It is liveness evidence, not the promise: locks.log still holds the promise,
+// and a missing or unreadable proof degrades to the old behaviour.
+func (c *Chain) PutLockProof(rec store.LockProofRecord) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.store.PutLockProof(rec)
+}
+
+// LockProof returns the latest lock proof, if one was recorded.
+func (c *Chain) LockProof() (store.LockProofRecord, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.store.LockProof()
+}
+
 // LockAt returns the newest lock recorded for height, and whether one
 // exists. This is how a restarted validator picks its promise back up: the
 // replayed blocks say where the chain stands, the lock log says what it

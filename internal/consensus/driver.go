@@ -3,6 +3,7 @@ package consensus
 import (
 	"crypto/ed25519"
 	"fmt"
+	"log"
 
 	"github.com/cti97/b10coincom/internal/chain"
 	"github.com/cti97/b10coincom/internal/mempool"
@@ -265,6 +266,7 @@ func (d *Driver) newEngine(height uint64, parent [32]byte) (*Engine, error) {
 	}
 	eng := NewEngine(cfg, height, parent, d.priv, d.build)
 	eng.persistLock = d.persistLock
+	eng.persistLockProof = d.persistLockProof
 	eng.persistRound = d.persistRound
 	// The validation seam (audit C-1): every engine the driver builds judges
 	// proposals through ValidateNext - the chain's own pre-vote check, the
@@ -291,6 +293,18 @@ func (d *Driver) newEngine(height uint64, parent [32]byte) (*Engine, error) {
 	eng.SetValidate(func(b *types.Block) error { return d.ch.ValidateConsensusNext(b) })
 	if rec, ok := d.ch.LockAt(height); ok {
 		eng.restoreLock(rec.Round, rec.BlockID)
+		// The EVIDENCE for the lock, without which the restored promise is a
+		// promise this seat can no longer act on: it would prevote nil on
+		// every block while its own quorum membership made every other polka
+		// impossible (audit 2026-11-30, F-3). Absence, or a mismatch with the
+		// lock, leaves the engine exactly as locked-and-silent as before.
+		if pr, ok := d.ch.LockProof(); ok && pr.Height == height && pr.BlockID == rec.BlockID {
+			if blk, err := types.DecodeBlock(pr.Block); err == nil {
+				if votes, _ := decodeVoteList(pr.Justification); len(votes) > 0 {
+					eng.restoreLockProof(blk, votes, pr.ValidRound)
+				}
+			}
+		}
 	}
 	// The round a previous life of this height had reached (audit C-3):
 	// restored AFTER the lock, because restoreRound floors itself at the
@@ -396,6 +410,21 @@ func (d *Driver) persistRound(height uint64, round uint32) {
 // its promise durable must stop instead of voting. A panic does not corrupt
 // anything: the store's writes are atomic per record (append + fsync, torn
 // writes truncated at Open), so the promise before this one still stands.
+// persistLockProof stores the evidence for a lock that has just moved. Unlike
+// persistLock it is not fatal on failure: the PROMISE is already durable, and a
+// proof the node could not write costs it the ability to re-propose, not its
+// safety. A node that cannot write at all will fail the next lock write and
+// panic there, which is where a broken disk belongs.
+func (d *Driver) persistLockProof(height uint64, round uint32, id [32]byte, validRound int64, block, justification []byte) {
+	err := d.ch.PutLockProof(store.LockProofRecord{
+		Height: height, Round: round, BlockID: id,
+		ValidRound: validRound, Block: block, Justification: justification,
+	})
+	if err != nil {
+		log.Printf("consensus: the proof for the lock at height %d round %d could not be written (%v); a restart at this height would not be able to re-propose it", height, round, err)
+	}
+}
+
 func (d *Driver) persistLock(height uint64, round uint32, id [32]byte) {
 	rec := store.LockRecord{Height: height, Round: round, BlockID: id}
 	if err := d.ch.PutLock(rec); err != nil {

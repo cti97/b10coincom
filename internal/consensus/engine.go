@@ -213,6 +213,14 @@ type Engine struct {
 	// injected seam, and it stays nil for engines built without a driver,
 	// whose lock is in-memory only, exactly as before this field existed.
 	persistLock func(height uint64, round uint32, id [32]byte)
+	// persistLockProof, when non-nil, is called once the evidence a new lock
+	// rests on is in hand: the locked block's bytes, the prevotes that formed
+	// its polka, and the round those votes were cast in. It is what lets a
+	// restarted seat RE-PROPOSE after a watchdog restart instead of prevoting
+	// nil forever against a quorum it is part of (audit 2026-11-30, F-3).
+	// Called after persistLock and before the precommit is emitted, so the
+	// promise is durable first and the evidence second.
+	persistLockProof func(height uint64, round uint32, id [32]byte, validRound int64, block, justification []byte)
 
 	// persistRound, when non-nil, is called the instant the engine ENTERS a
 	// later round, before it emits any vote in that round (audit C-3). It is
@@ -377,6 +385,29 @@ func (e *Engine) Committed() ([32]byte, bool) { return e.committed, e.hasCommitt
 // lock recorded at a round the promise already exceeds cannot pull the
 // engine backwards.
 func (e *Engine) restoreLock(round uint32, id [32]byte) { e.lk.lockOn(round, id) }
+
+// restoreLockProof reinstates the EVIDENCE for a restored lock: the block the
+// promise names and the prevotes that formed its polka. Without it a restarted
+// seat holds a promise it cannot re-propose - it prevotes nil on every block,
+// and with a quorum equal to the committee no other polka can form without it,
+// so the height never commits (audit 2026-11-30, F-3; the audit's engine repro
+// wedged for 300-900 rounds).
+//
+// It refuses evidence that does not match the lock: a proof naming another
+// block would make the engine re-propose something its own lock forbids, which
+// is the one thing this path must never do. The caller has already checked the
+// block ID; this is the same check where it cannot be skipped.
+func (e *Engine) restoreLockProof(block *types.Block, votes []*Vote, validRound int64) {
+	if block == nil || len(votes) == 0 || !e.lk.locked() {
+		return
+	}
+	if block.ID() != e.lk.blockID() {
+		return
+	}
+	e.lockedBlock = block
+	e.lockedVotes = votes
+	e.lockedVoteRound = validRound
+}
 
 // Drain returns and clears the messages the engine wants sent. The caller owns
 // delivery, so the engine never performs I/O.
@@ -1238,6 +1269,13 @@ func (e *Engine) maybePrecommit() error {
 			e.lockedVotes = nil
 			e.lockedVoteRound = -1
 		}
+	}
+	// The evidence exists only now; hand it to the store so a restart can
+	// re-propose. A lock whose block this engine never held has nothing to
+	// persist, and the hook is simply not called - the lock itself is already
+	// durable either way.
+	if e.persistLockProof != nil && e.lockedBlock != nil && len(e.lockedVotes) > 0 {
+		e.persistLockProof(e.height, e.round, id, e.lockedVoteRound, e.lockedBlock.Encode(), encodeJustification(e.lockedVotes))
 	}
 	return e.emitVote(MsgPrecommit, id)
 }
