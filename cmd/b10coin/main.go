@@ -1224,6 +1224,9 @@ func checkProducerBlockTime(d time.Duration) error {
 }
 
 func cmdNode(args []string) error {
+	// Both node shapes get the SIGUSR1 dump, because both can wedge and the
+	// evidence must be capturable on whichever one is running.
+	installGoroutineDump()
 	fs := flag.NewFlagSet("node", flag.ExitOnError)
 	dir := fs.String("dir", "./b10coin-data", "data directory")
 	addr := fs.String("http", "127.0.0.1:8645", "HTTP RPC listen address")
@@ -1734,6 +1737,11 @@ func runNetworkedNode(fs *flag.FlagSet, dir, httpAddr, listen, advertise, peers,
 	// operator learns that a transaction posted here has nowhere to go, and
 	// only this node can say whether its own key holds a seat (testrun S-2).
 	srv := rpc.NewServerWithSigningKey(v.Chain(), v.Pool(), v.SigningKey())
+	// /status carries this seat's consensus state (round, step, lock, peer
+	// heights). The audit's §5 asks an operator to assemble that from
+	// rounds.log and locks.log on three hosts within the same second; nobody
+	// does that during a stall, so every stall was diagnosed from one seat.
+	srv.SetConsensusStatus(v.ConsensusStatus)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

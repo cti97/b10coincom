@@ -604,6 +604,19 @@ func (v *Validator) stallUnreachableLine(head uint64, round uint32, b stallBoard
 // committee agrees there is nothing to commit and is merely out of step, while
 // a silent tally means frames are not arriving at all. The round the engine is
 // in NOW is stated separately, with its step.
+// stallLock renders the engine's lock for a stall line: "none" when it holds
+// no promise, or "r<round>:<block prefix>" when it does. A seat that is locked
+// while its peers are not is the F-3 wedge, and before this the line could not
+// say so - an operator had to read locks.log on each host (audit 2026-11-30,
+// F-5).
+func (v *Validator) stallLock() string {
+	round, id, ok := v.drv.LockInfo()
+	if !ok {
+		return "none"
+	}
+	return fmt.Sprintf("r%d:%x", round, id[:4])
+}
+
 func (v *Validator) stallLine(head uint64, round uint32, b stallBoard) string {
 	r, evidence := v.stallEvidenceRound(round)
 	proposal, self := "absent", "none"
@@ -623,8 +636,8 @@ func (v *Validator) stallLine(head uint64, round uint32, b stallBoard) string {
 		which += " (last round with a vote)"
 	}
 	var bld strings.Builder
-	fmt.Fprintf(&bld, "b10coin: no block for %d rounds at height %d (round %d, step %s): quorum reachable with %d of %d power (quorum %d), yet nothing commits; peers=%s; tallies %s: proposal=%s; %s; %s; selfprevote=%s; %s; %s; the round ladder is the only closer for a round divergence here, so a rolling restart can hold this for minutes - restart the committee together or expect the delay (README: rolling restart)",
-		v.stall.roundsAt(round), head, round, v.drv.DiagStep(),
+	fmt.Fprintf(&bld, "b10coin: no block for %d rounds at height %d (round %d, step %s, proposer=%d, lock=%s): quorum reachable with %d of %d power (quorum %d), yet nothing commits; peers=%s; tallies %s: proposal=%s; %s; %s; selfprevote=%s; %s; %s; the round ladder is the only closer for a round divergence here, so a rolling restart can hold this for minutes - restart the committee together or expect the delay (README: rolling restart)",
+		v.stall.roundsAt(round), head, round, v.drv.DiagStep(), r.Proposer, v.stallLock(),
 		b.power, b.total, b.quorum,
 		stallPeers(b.heard), which, proposal,
 		stallTally("prevote", r.Prevote, b.quorum), stallTally("precommit", r.Precommit, b.quorum),

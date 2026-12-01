@@ -68,6 +68,7 @@ import (
 	"github.com/cti97/b10coincom/internal/crypto"
 	"github.com/cti97/b10coincom/internal/genesis"
 	"github.com/cti97/b10coincom/internal/mempool"
+	"github.com/cti97/b10coincom/internal/rpc"
 	"github.com/cti97/b10coincom/internal/simnet"
 	"github.com/cti97/b10coincom/internal/transport"
 	"github.com/cti97/b10coincom/internal/transport/tcp"
@@ -1050,6 +1051,37 @@ func (v *Validator) Pool() *mempool.Mempool { return v.pool }
 // proposals are built from the local pool, so on an unseated node admission is
 // the last thing that happens to a transaction. A copy, not the field: the
 // key is this node's identity and no caller gets to edit it in place.
+// ConsensusStatus reports this validators consensus state for /status: the
+// round and step it is in, the lock it holds, and the heights the seats it can
+// hear from last announced.
+//
+// It exists because the audit (2026-11-30, F-5) found that the ONLY way to read
+// all three seats at the same instant was to tail rounds.log and locks.log by
+// hand on each host - which nobody does during a stall, so every stall was
+// diagnosed after the fact from a single seat's line. One GET /status per seat
+// now answers "who is where, and who is locked" in the same second.
+//
+// Read-only: it takes the driver mutex through the accessors it calls, and it
+// changes no state.
+func (v *Validator) ConsensusStatus() *rpc.ConsensusStatus {
+	if v.drv == nil {
+		return nil
+	}
+	head := v.ch.Height()
+	st := &rpc.ConsensusStatus{Height: head, Round: v.drv.Round(), Step: v.drv.DiagStep().String()}
+	if round, id, ok := v.drv.LockInfo(); ok {
+		st.Lock = &rpc.ConsensusLock{Height: head, Round: round, Block: fmt.Sprintf("%x", id[:4])}
+	}
+	// The board is the same one the stall line renders, so /status and the log
+	// line can never disagree about which seats were heard from.
+	if b, err := v.stallQuorum(head + 1); err == nil {
+		for _, p := range b.heard {
+			st.Peers = append(st.Peers, rpc.ConsensusPeer{Seat: p.Seat, Height: p.Height})
+		}
+	}
+	return st
+}
+
 func (v *Validator) SigningKey() ed25519.PublicKey {
 	return append(ed25519.PublicKey(nil), v.pub...)
 }

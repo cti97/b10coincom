@@ -346,10 +346,21 @@ func NewEngine(cfg Config, height uint64, parent [32]byte, priv ed25519.PrivateK
 	return e
 }
 
-func (e *Engine) Height() uint64   { return e.height }
-func (e *Engine) Round() uint32    { return e.round }
-func (e *Engine) Step() Step       { return e.step }
-func (e *Engine) Locked() bool     { return e.lk.locked() }
+func (e *Engine) Height() uint64 { return e.height }
+func (e *Engine) Round() uint32  { return e.round }
+func (e *Engine) Step() Step     { return e.step }
+func (e *Engine) Locked() bool   { return e.lk.locked() }
+
+// LockInfo reports the promise this engine holds: the round it locked in, the
+// block it locked on, and whether it holds one at all. Read-only; the stall
+// line and /status print it so a lock wedge is one line of output instead of a
+// forensic exercise (audit-2026-11-30, F-5).
+func (e *Engine) LockInfo() (uint32, [32]byte, bool) {
+	if !e.lk.locked() {
+		return 0, [32]byte{}, false
+	}
+	return uint32(e.lk.round()), e.lk.blockID(), true
+}
 func (e *Engine) Proposer() []byte { return e.cfg.Proposer(e.height, e.round, e.parent) }
 func (e *Engine) IsProposer() bool { return string(e.Proposer()) == string(e.pub) }
 
