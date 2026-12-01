@@ -106,6 +106,15 @@ type Driver struct {
 	// node a way to adopt a peer's block must clear this flag when it does.
 	appendRefused bool
 
+	// proofHeight/proofID/haveProof remember the last lock proof written, so a
+	// relock of the same block at a later round does not pay another fsync:
+	// the proof on disk already names that block, and a justification from an
+	// earlier round is a legal re-proposal's evidence. Guarded by the same
+	// mutex as every other driver field.
+	proofHeight uint64
+	proofID     [32]byte
+	haveProof   bool
+
 	// haltErr records that the committee for the engine's next height could
 	// not be derived or did not validate. It is a REFUSAL TO ACT at that
 	// height, never a fallback to the previous epoch's committee: a driver
@@ -416,13 +425,23 @@ func (d *Driver) persistRound(height uint64, round uint32) {
 // safety. A node that cannot write at all will fail the next lock write and
 // panic there, which is where a broken disk belongs.
 func (d *Driver) persistLockProof(height uint64, round uint32, id [32]byte, validRound int64, block, justification []byte) {
+	// One write per (height, block), not per lock move. A relock of the same
+	// block at a later round needs no new evidence - the proof already on disk
+	// names that block, and a justification from an earlier round is exactly
+	// what a re-proposal is allowed to carry. At 16 blocks/s this is the
+	// difference between an fsync per block and an fsync per relock.
+	if d.haveProof && d.proofHeight == height && d.proofID == id {
+		return
+	}
 	err := d.ch.PutLockProof(store.LockProofRecord{
 		Height: height, Round: round, BlockID: id,
 		ValidRound: validRound, Block: block, Justification: justification,
 	})
 	if err != nil {
 		log.Printf("consensus: the proof for the lock at height %d round %d could not be written (%v); a restart at this height would not be able to re-propose it", height, round, err)
+		return
 	}
+	d.proofHeight, d.proofID, d.haveProof = height, id, true
 }
 
 func (d *Driver) persistLock(height uint64, round uint32, id [32]byte) {
