@@ -301,6 +301,27 @@ func DecodeProposal(b []byte) (*Proposal, error) {
 // It is unexported because only the consensus package currently builds
 // justifications: the engine makes fresh proposals (ValidRound -1, none), and a
 // future re-proposing engine assembles the polka through this same shape.
+// decodeVoteList reads a justification frame back into Votes. It is the
+// inverse of encodeJustification, and exists for ONE caller: a restarted
+// validator restoring the polka its lock rests on (audit 2026-11-30, F-3). A
+// frame with an undecodable element is rejected whole - evidence that is
+// partly unreadable is not evidence.
+func decodeVoteList(b []byte) ([]*Vote, error) {
+	frames := decodeVotes(b)
+	if len(frames) == 0 {
+		return nil, ErrBadJustification
+	}
+	out := make([]*Vote, 0, len(frames))
+	for _, f := range frames {
+		v, err := DecodeVote(f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
 func encodeJustification(votes []*Vote) []byte {
 	e := types.NewEncoder()
 	e.Len(len(votes))
