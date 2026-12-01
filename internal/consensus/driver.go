@@ -521,7 +521,6 @@ func (d *Driver) reAdd(txs []types.Tx, cause error) error {
 // Height reports the chain height this driver has committed to. An undecided
 // height reports the previous one, which is how a stalled validator looks to
 // the rest of the network: merely behind.
-func (d *Driver) Height() uint64 { return d.ch.Height() }
 
 // Round reports the round the driver's current engine is in. Together with
 // AppendRefused it is the pair a stalled node needs to be diagnosable from
@@ -536,6 +535,12 @@ func (d *Driver) Height() uint64 { return d.ch.Height() }
 // round - reports AppendRefused false and a round that keeps climbing. It is
 // the round number, not the height, that says which one this is.
 func (d *Driver) Round() uint32 { return d.eng.Round() }
+
+// LockInfo reports the engine's lock, or false when it holds none.
+func (d *Driver) LockInfo() (uint32, [32]byte, bool) { return d.eng.LockInfo() }
+
+// Height reports the height the driver is working at.
+func (d *Driver) Height() uint64 { return d.ch.Height() }
 
 // AppendRefused reports whether flush has STOPPED offering this height's
 // committed block because the chain refused it: the park described on the

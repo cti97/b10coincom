@@ -23,6 +23,37 @@ import (
 // statusResponse is ADDITIVE by contract (M5 Task 6): a client that ignores
 // unknown fields must keep working, so the M5 fields are appended and no
 // existing field is renamed or repurposed.
+// ConsensusStatus is one seat's consensus state at the moment of the read.
+// Every field is a snapshot: the round may move while a reader prints it, and
+// the reader must not treat two fields as atomic with each other.
+type ConsensusStatus struct {
+	Height uint64 `json:"height"`
+	Round  uint32 `json:"round"`
+	Step   string `json:"step"`
+	// Lock is nil when the seat holds no promise at this height. A seated
+	// validator that is NOT locked is the healthy case; a lock on one seat and
+	// none on the others, at a height that will not commit, is the wedge
+	// (F-3) and this field is what makes it visible without reading locks.log.
+	Lock  *ConsensusLock  `json:"lock,omitempty"`
+	Peers []ConsensusPeer `json:"peers,omitempty"`
+}
+
+// ConsensusLock is a seat's persisted promise: it precommitted BlockID at
+// Height in Round, and must not help commit a conflicting block there.
+type ConsensusLock struct {
+	Height uint64 `json:"height"`
+	Round  uint32 `json:"round"`
+	Block  string `json:"block"`
+}
+
+// ConsensusPeer is one seat this node currently hears from, and the height
+// that seat last announced. A peer parked below this node's height is the
+// "one seat is behind" shape; a peer whose height never moves is absent.
+type ConsensusPeer struct {
+	Seat   int    `json:"seat"`
+	Height uint64 `json:"height"`
+}
+
 type statusResponse struct {
 	ChainID   string `json:"chain_id"`
 	Height    uint64 `json:"height"`
@@ -42,6 +73,14 @@ type statusResponse struct {
 	EpochBlocks     uint64 `json:"epoch_blocks"`
 	UnbondingEpochs uint64 `json:"unbonding_epochs"`
 	CommitteeSize   int    `json:"committee_size"`
+
+	// Consensus is the node's own consensus state: the round and step it is
+	// in, the lock it holds, and the heights its peers last announced. It is
+	// nil on a server that runs no validator (a reader, a test), which is the
+	// honest answer for a node that is not a seat. APPENDED, never a
+	// reordering (audit-2026-11-30, F-5: one curl then reads every seat in the
+	// same second, instead of three operators assembling rounds.log by hand).
+	Consensus *ConsensusStatus `json:"consensus,omitempty"`
 
 	// M6: the amount one faucet claim pays, in sparks. APPENDED, never a
 	// rename or a repurposing, so a client written against M5 keeps parsing
@@ -325,7 +364,17 @@ type Server struct {
 	// Empty means "this server does not sign for a chain", and then POST /tx
 	// reports nothing about seats.
 	seatKey []byte
+	// consensus, when set, reports this node's own consensus state for
+	// /status. A pointer to a function rather than a struct because the
+	// answer changes between requests and must be read fresh, under whatever
+	// lock the node uses.
+	consensus func() *ConsensusStatus
 }
+
+// SetConsensusStatus installs the node's consensus-state reporter. It is
+// called once, before the server starts serving; a nil fn (the default) makes
+// /status omit the field entirely.
+func (s *Server) SetConsensusStatus(fn func() *ConsensusStatus) { s.consensus = fn }
 
 // NewServer binds the chain and mempool to HTTP handlers for a server that does
 // not sign blocks (a test, an embedded reader). POST /tx can admit a
@@ -408,7 +457,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	height, headID, stateRoot := s.chain.HeadSnapshot()
 	g := s.chain.Genesis()
 	genesisHash := s.genesisHash
+	var consensus *ConsensusStatus
+	if s.consensus != nil {
+		consensus = s.consensus()
+	}
 	writeJSON(w, http.StatusOK, statusResponse{
+		Consensus: consensus,
 		ChainID:   g.ChainID,
 		Height:    height,
 		HeadHash:  hex.EncodeToString(headID[:]),

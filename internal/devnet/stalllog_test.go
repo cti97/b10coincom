@@ -72,11 +72,16 @@ func TestANodeInAStallSaysSoOnceWithRoundTalliesAndPeers(t *testing.T) {
 	t.Logf("stall line: %s", line)
 	for _, want := range []string{
 		"b10coin: no block for 8 rounds",
-		"height 0 (round 8, step propose)",
+		"height 0 (round 8, step propose, proposer=3, lock=none)",
 		"quorum reachable with 3 of 4 power (quorum 3)",
 		"peers=2[seat1/v1 h=0, seat2/v2 h=0]",
 		"proposal=absent",
 		"tallies r7 (last round with a vote)",
+		// The audit (2026-11-30, F-5) could not tell a lock wedge from an
+		// absent peer, because the line carried neither the lock nor the
+		// round's proposer. Both are part of the line's promise now.
+		"lock=none",
+		"proposer=3",
 		"prevote votes=3 power=3 quorum=3 nil=3 ids=[00000000:3]",
 		"precommit votes=0 power=0 quorum=3 nil=0",
 		"selfprevote=nil",
