@@ -9,6 +9,12 @@
 // diagnostic.
 //
 // kill -USR1 <pid> is all an operator needs, and the node keeps running.
+//
+// This half is Unix-only: Windows has no SIGUSR1, and a build-tagged stub in
+// goroutinedump_other.go keeps `go build ./...` honest on every target CI
+// compiles.
+//go:build unix
+
 package main
 
 import (
