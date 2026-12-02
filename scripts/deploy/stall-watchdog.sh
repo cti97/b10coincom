@@ -24,10 +24,28 @@
 #   process (or a starting one), and the supervisor's job is to restart that,
 #   not this script's.
 #
+# Committee awareness (audit 2026-11-30, F-6)
+# -------------------------------------------------
+# A local watchdog that restarts on "my height has not moved" restarts HEALTHY
+# seats too: when one seat is absent, the other two sit level and stalled, and
+# restarting them into round 0 is measurably SLOWER than leaving them alone
+# (the audit measured 104 s against 90 s). So the threshold now depends on what
+# this node's /status says about its peers:
+#
+#   this seat is BEHIND a peer     -> restart at --max-stall: it is the stuck one
+#   this seat hears NO peers       -> restart at --hard-stall: a relay link can
+#                                     wedge silently ("no frame received for
+#                                     1m1s"), and only a restart re-dials it
+#   peers are LEVEL with this seat -> restart at --hard-stall, once the whole
+#                                     committee has been stuck together long
+#                                     enough that the round ladder has clearly
+#                                     not closed it
+#
 # Usage
-#   stall-watchdog.sh [--dry-run] [--max-stall N] [--cooldown N] [--rpc URL] [--dir DIR]
+#   stall-watchdog.sh [--dry-run] [--max-stall N] [--hard-stall N] [--cooldown N] [--rpc URL] [--dir DIR]
 #
 #   --max-stall N   seconds at one height before acting   (default 900 = 15 min)
+#   --hard-stall N  seconds when the seat is NOT behind   (default 1800 = 30 min)
 #   --cooldown N    minimum seconds between restarts      (default 1800 = 30 min)
 #   --rpc URL       node RPC                              (default http://127.0.0.1:8645)
 #   --dir DIR       node data dir                         (default /var/lib/b10coin, or
@@ -39,6 +57,7 @@
 set -u
 
 MAX_STALL=900
+HARD_STALL=1800
 COOLDOWN=1800
 RPC="http://127.0.0.1:8645"
 DRY_RUN=0
@@ -51,6 +70,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)   DRY_RUN=1 ;;
     --max-stall) MAX_STALL="$2"; shift ;;
+    --hard-stall) HARD_STALL="$2"; shift ;;
     --cooldown)  COOLDOWN="$2"; shift ;;
     --rpc)       RPC="$2"; shift ;;
     --dir)       DIR="$2"; shift ;;
@@ -65,22 +85,41 @@ LOG="$DIR/stall-watchdog.log"
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG"; }
 
 status_height() {
-  # /status is JSON; height is the first numeric field we need. No jq on a
-  # default Pi, so parse with sed, and fail cleanly when the RPC is down.
+  # /status is JSON and this needs the FIRST "height", which is the chain's own
+  # (statusResponse puts height right after chain_id). No jq on a default Pi,
+  # so grep -o and take the first match.
+  #
+  # It used to be a greedy sed, which was correct only while /status had one
+  # height in it. v0.1.11's consensus block adds one per peer - so the greedy
+  # match returned a PEER's height as this node's, and every comparison this
+  # script makes ("am I behind? is the chain moving at all?") would have been
+  # against a number from a different machine. scripts/deploy/
+  # test-stall-watchdog.sh's "behind" case exists to pin the first match.
   body=$(curl -s -m 5 "$RPC/status" 2>/dev/null) || return 1
   [ -n "$body" ] || return 1
-  printf '%s' "$body" | sed -n 's/.*"height"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1
+  printf '%s' "$body" | grep -o '"height"[[:space:]]*:[[:space:]]*[0-9][0-9]*' | head -1 | sed 's/.*[^0-9]\([0-9][0-9]*\)$/\1/'
+}
+
+status_peers() {
+  # The peers fragment of /status's consensus block: "seat":N,"height":H pairs.
+  # Absent on a node that is not a seat (and on every release before v0.1.11),
+  # which reads as "hears no peers" - the safe direction, because it only ever
+  # makes the watchdog wait longer.
+  body=$(curl -s -m 5 "$RPC/status" 2>/dev/null) || return 1
+  [ -n "$body" ] || return 1
+  printf '%s' "$body" | sed -n 's/.*"peers"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | tail -1
 }
 
 now=$(date +%s)
 h=$(status_height) || { log "rpc unreachable at $RPC; leaving the node to its supervisor"; exit 0; }
 [ -n "${h:-}" ] || { log "rpc answered without a height; leaving the node alone"; exit 0; }
 
-prev_h=""; prev_since="$now"; last_restart=0
+prev_h=""; prev_since="$now"; last_restart=0; note=""
 if [ -f "$STATE" ]; then
   prev_h=$(sed -n '1p' "$STATE")
   prev_since=$(sed -n '2p' "$STATE")
   last_restart=$(sed -n '3p' "$STATE")
+  note=$(sed -n '4p' "$STATE")
 fi
 case "$prev_h" in ''|*[!0-9]*) prev_h=$h ;; esac
 case "$prev_since" in ''|*[!0-9]*) prev_since=$now ;; esac
@@ -91,22 +130,54 @@ if [ "$h" != "$prev_h" ]; then
   if [ "$prev_h" != "" ] && [ "$((now - prev_since))" -ge 120 ]; then
     log "height moved $prev_h -> $h after $((now - prev_since))s"
   fi
-  [ "$DRY_RUN" -eq 1 ] || printf '%s\n%s\n%s\n' "$h" "$now" "$last_restart" >"$STATE"
+  [ "$DRY_RUN" -eq 1 ] || printf '%s\n%s\n%s\n%s\n' "$h" "$now" "$last_restart" "" >"$STATE"
   exit 0
 fi
 
 stalled=$((now - prev_since))
 if [ "$stalled" -lt "$MAX_STALL" ]; then
-  [ "$DRY_RUN" -eq 1 ] || printf '%s\n%s\n%s\n' "$h" "$prev_since" "$last_restart" >"$STATE"
+  [ "$DRY_RUN" -eq 1 ] || printf '%s\n%s\n%s\n%s\n' "$h" "$prev_since" "$last_restart" "$note" >"$STATE"
+  exit 0
+fi
+
+# Committee awareness, asked at the moment of decision rather than stored: the
+# answer changes while a stall runs, and a stale one would restart exactly the
+# seat this rule exists to protect.
+peers=$(status_peers) || peers=""
+peer_count=$(printf '%s' "$peers" | tr ',' '\n' | grep -c '"seat"')
+peer_max=$(printf '%s' "$peers" | tr ',' '\n' | sed -n 's/.*"height"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -1)
+case "${peer_count:-}" in ''|*[!0-9]*) peer_count=0 ;; esac
+case "${peer_max:-}" in ''|*[!0-9]*) peer_max=0 ;; esac
+
+if [ "$peer_max" -gt "$h" ]; then
+  need=$MAX_STALL
+  why="this seat is behind: a peer is at height $peer_max, this node at $h"
+elif [ "$peer_count" -eq 0 ]; then
+  need=$HARD_STALL
+  why="this seat hears no peers at all"
+else
+  need=$HARD_STALL
+  why="peers are level at $h, so the committee is stuck together (a restart of a healthy seat re-pays the round ladder)"
+fi
+
+if [ "$stalled" -lt "$need" ]; then
+  # One line per decision, not one per 60 s check: a stall that waits out the
+  # hard threshold is half an hour of ticks, and thirty copies of the same
+  # sentence bury the line that matters.
+  if [ "${note:-}" != "$why" ]; then
+    log "stalled ${stalled}s at height $h: $why - not restarting before ${need}s"
+    note="$why"
+  fi
+  [ "$DRY_RUN" -eq 1 ] || printf '%s\n%s\n%s\n%s\n' "$h" "$prev_since" "$last_restart" "$note" >"$STATE"
   exit 0
 fi
 
 if [ "$last_restart" -ne 0 ] && [ "$((now - last_restart))" -lt "$COOLDOWN" ]; then
-  log "stalled ${stalled}s at height $h, but the last restart was $((now - last_restart))s ago (cooldown ${COOLDOWN}s); waiting"
+  log "stalled ${stalled}s at height $h ($why), but the last restart was $((now - last_restart))s ago (cooldown ${COOLDOWN}s); waiting"
   exit 0
 fi
 
-log "stalled ${stalled}s at height $h; restarting with rounds.log set aside"
+log "stalled ${stalled}s at height $h ($why); restarting with rounds.log set aside"
 if [ "$DRY_RUN" -eq 1 ]; then
   log "dry-run: would stop the node, move $DIR/rounds.log aside and start it again"
   exit 10
@@ -128,6 +199,6 @@ else
   systemctl start "$UNIT" || { log "systemctl start failed"; exit 1; }
 fi
 
-printf '%s\n%s\n%s\n' "$h" "$now" "$now" >"$STATE"
+printf '%s\n%s\n%s\n%s\n' "$h" "$now" "$now" "" >"$STATE"
 log "restarted; next check will see whether the committee converges"
 exit 10
