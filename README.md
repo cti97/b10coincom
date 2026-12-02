@@ -1812,11 +1812,20 @@ its seat self-healing:
   with `systemctl cat b10coin | grep -i restart`, and add `Restart=always` if
   the unit is bare.
 - **Every host: the stall watchdog** (`scripts/deploy/stall-watchdog.sh`). It
-  watches the local node over `/status`; when the height has not moved for 15
-  minutes it stops the seat, moves `rounds.log` aside to
+  watches the local node over `/status` and, when the height has not moved,
+  **reads its peers before deciding** (audit 2026-11-30, F-6). The rule is:
+
+  | what `/status` says | when it restarts |
+  | --- | --- |
+  | this seat is **behind** a peer | 15 min — it is the stuck one |
+  | this seat **hears no peers** | 30 min — a relay link can wedge silently, and only a restart re-dials it |
+  | peers are **level** with this seat | 30 min — a healthy seat is not restarted; a level committee is stuck *together*, and restarting one member of it re-pays the round ladder (the audit measured 104 s against 90 s) |
+
+  When it does act it stops the seat, moves `rounds.log` aside to
   `rounds.log.stall-<epoch>`, and starts it again — `locks.log`, the
   double-vote safety record, is never touched, and a dead or starting RPC is
-  left alone because that is the supervisor's job. Install it once:
+  left alone because that is the supervisor's job. Every decision is one line
+  in `stall-watchdog.log`, naming the reason. Install it once:
 
 ```sh
 # on a Pi, from nothing but the network
@@ -1825,12 +1834,20 @@ curl -fsSL https://raw.githubusercontent.com/cti97/b10coincom/main/scripts/deplo
 sh scripts/deploy/install-watchdog.sh
 ```
 
-Its interesting property is that it needs no coordination: a stall is a global
-event, so every host's stall clock starts within seconds of the same moment and
-every host restarts within one watchdog interval of the same threshold — three
-independent local watchdogs produce one coordinated restart. What it cannot fix
-is a seat that is *not running at all* on another host; that is what the
-supervisors above are for.
+Its decisions are tested without a node — `sh scripts/deploy/test-stall-watchdog.sh`
+runs nine cases against fabricated `/status` answers, including "peers level"
+and "no consensus block at all" (a pre-v0.1.11 node reads as *alone*, never as
+*level*). The tests earned their keep immediately: the parser that finds the
+chain's height was greedy, and once `/status` grew a height per peer it
+returned a **peer's** height as this node's.
+
+Its interesting property is that it needs no coordination, and the committee
+rule is what makes that safe: a stall is a global event, so every host's stall
+clock starts within seconds of the same moment, and the seat that is *behind*
+is the only one that acts first. The others, being level, wait — which is the
+opposite of the old behaviour, where all three restarted together and the two
+healthy seats paid for it. What it cannot fix is a seat that is *not running at
+all* on another host; that is what the supervisors above are for.
 
 After the Pis are running, the acceptance run itself becomes one command:
 
