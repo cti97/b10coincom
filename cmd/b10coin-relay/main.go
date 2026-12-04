@@ -24,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/signal"
@@ -328,6 +329,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// The publish endpoint is optional, but a MISCONFIGURED one is a startup
+	// failure rather than a surprise later: an endpoint that writes a served
+	// file without a token, or with nowhere to write, must never come up.
+	if opts.PublishAddr != "" {
+		if err := validatePublish(opts.PublishDir, opts.AccessToken); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 2
+		}
+	}
+
 	if err := r.Listen(addr); err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
@@ -336,6 +347,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"b10coin-relay forwarding on %s (max frame %d, max conns %d (%d per prefix), queue %d bytes / %d frames, read timeout %s, write timeout %s, keepalive %s, access token %s)\n",
 		r.Addr(), opts.MaxFrameBytes, opts.MaxConns, opts.MaxConnsPerIP, opts.WriteQueueBytes, opts.WriteQueueFrames, opts.ReadTimeout, opts.WriteTimeout, opts.KeepAlive,
 		accessTokenMode(opts.AccessToken))
+
+	if opts.PublishAddr != "" {
+		go func() {
+			// A dead publish listener costs the site its freshness, not the
+			// chain its relay: say so and keep forwarding.
+			if err := servePublish(opts.PublishAddr, opts.PublishDir, opts.AccessToken); err != nil {
+				log.Printf("publish endpoint stopped: %v", err)
+			}
+		}()
+	}
 
 	// The stats line on a timer and on SIGUSR1 (audit N-9). "No error and no
 	// output" is also what a relay quietly dropping frames looks like, so
@@ -433,6 +454,8 @@ func parseArgs(args []string, stderr io.Writer) (string, relay.Options, error) {
 	keepAlive := fs.Int("keepalive", int(relay.DefaultKeepAlive/time.Second), "TCP keepalive probe period in seconds; half-open connections are reaped by the kernel after unanswered probes")
 	accessTokenFile := fs.String("access-token-file", "", "path to a file whose bytes are the pre-shared access token (audit N-8; at least 16 bytes). The relay announces the gate with a fixed first frame and a fresh random challenge; each connection must then answer HMAC-SHA-256(token, challenge) or be closed and counted unauthorized, and the relay confirms with HMAC-SHA-256(token, challenge || answer). The token is never sent, is bound to a fresh challenge (not replayable on another connection), and the relay decodes nothing; it still travels in plaintext, so run it over a trusted path")
 	accessTimeout := fs.Int("access-timeout", int(relay.DefaultAccessTimeout/time.Second), "seconds an accepted connection may take to answer the access-token challenge before it is closed and its slot released (audit N-7); an honest client answers immediately")
+	publishAddr := fs.String("publish-addr", "", "listen address for the snapshot publish endpoint (e.g. 127.0.0.1:7002), which lets every SEAT post the public chain.json to this host. Empty disables it. Requires --access-token-file (the same token the seats already hold) and --publish-dir; a snapshot whose height is BELOW the published one is ignored, so a lagging seat cannot roll the page back")
+	publishDir := fs.String("publish-dir", "", "directory the publish endpoint owns; it writes chain.json there atomically. Point it at the website's live directory and let every seat publish, instead of one particular machine pushing over SSH")
 	externalAllowlist := fs.Bool("external-allowlist", false, "acknowledge that a WILDCARD --addr with no --access-token-file is safe because something outside this process restricts who can reach the port (a cloud security group, a ufw allowlist, or the shipped unit's IPAddressDeny/IPAddressAllow). Without this, that combination is refused before a listener exists (audit S-16)")
 
 	err := fs.Parse(args)
@@ -496,5 +519,7 @@ func parseArgs(args []string, stderr io.Writer) (string, relay.Options, error) {
 		KeepAlive:        time.Duration(*keepAlive) * time.Second,
 		AccessToken:      token,
 		AccessTimeout:    time.Duration(*accessTimeout) * time.Second,
+		PublishAddr:      *publishAddr,
+		PublishDir:       *publishDir,
 	}, nil
 }

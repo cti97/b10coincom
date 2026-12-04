@@ -385,6 +385,14 @@ type Options struct {
 	// pre-existing behaviour), so an existing deployment that adds no token is
 	// unchanged.
 	AccessToken []byte
+
+	// PublishAddr and PublishDir configure the optional snapshot endpoint that
+	// lets SEATS post the public chain.json to this host (see
+	// cmd/b10coin-relay/publish.go). They are read by the COMMAND, never by the
+	// relay's forwarding path: the relay still decodes nothing, and this pair
+	// exists only so the flags survive parseArgs with its existing shape.
+	PublishAddr string
+	PublishDir  string
 	// AccessTimeout bounds how long an accepted connection may take to answer
 	// the gate challenge before it is closed. Default accessTokenTimeout.
 	// It is short because an honest client answers immediately; a socket silent
