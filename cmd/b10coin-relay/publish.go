@@ -15,7 +15,7 @@ package main
 // VPS owns the file. The rules for accepting a snapshot are deliberately
 // narrow:
 //
-//	POST /publish with the relay's own access token
+//	POST /publish signed with the relay's own access token
 //	at most 256 KiB of JSON naming a height
 //	only if that height is NOT BELOW the height already published
 //
@@ -31,17 +31,27 @@ package main
 // served file is a defacement primitive.
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
+
+// publishClockSkew bounds how far a signed request's timestamp may be from this
+// host's clock. A snapshot is worthless a few minutes late, so the window can be
+// tight, and a tight window is what makes a captured signature useless.
+const publishClockSkew = 5 * time.Minute
 
 // publishMaxBody bounds a snapshot. The real file is a few kilobytes; a cap is
 // what stops the endpoint from being a place to park a large upload.
@@ -66,13 +76,6 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "publish: POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	if !p.authorized(r) {
-		// Say nothing about the token itself; the status code is the whole
-		// answer, and the log line names the peer without the secret.
-		log.Printf("publish: refused %s: bad or missing token", r.RemoteAddr)
-		http.Error(w, "publish: unauthorized", http.StatusUnauthorized)
-		return
-	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, publishMaxBody+1))
 	if err != nil {
 		http.Error(w, "publish: cannot read body", http.StatusBadRequest)
@@ -81,6 +84,16 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(body) > publishMaxBody {
 		log.Printf("publish: refused %s: body over %d bytes", r.RemoteAddr, publishMaxBody)
 		http.Error(w, "publish: snapshot too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	// Authenticate the BODY, not the request (see authorize). The body has to
+	// be read first, which is why the size cap precedes this and the method
+	// check precedes everything.
+	if ok, why := p.authorize(r, body); !ok {
+		// Say nothing about the token itself; the status code is the whole
+		// answer, and the log line names the peer without the secret.
+		log.Printf("publish: refused %s: %s", r.RemoteAddr, why)
+		http.Error(w, "publish: unauthorized", http.StatusUnauthorized)
 		return
 	}
 	var snap struct {
@@ -119,20 +132,73 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `{"ok":true,"height":%d}`+"\n", snap.Height)
 }
 
-// authorized compares the bearer token in constant time. Length is checked
-// first because subtle.ConstantTimeCompare returns 0 for unequal lengths, but
-// the early return keeps the comparison itself unambiguous.
-func (p *publisher) authorized(r *http.Request) bool {
+// authorize accepts a request in one of two ways, and the first is the one
+// that matters.
+//
+// SIGNED (any peer): the caller sends X-B10-Timestamp and X-B10-Signature, the
+// latter being HMAC-SHA-256(token, timestamp + "." + body). The token itself
+// never travels. That is the same property the relay's gate has, and it is not
+// decoration: this endpoint sits behind a proxy whose origin leg may be plain
+// HTTP, so a bearer token would be a secret in the clear on some hops. The
+// timestamp bounds replay to a few minutes.
+//
+// BEARER (loopback only): the raw token in an Authorization header, accepted
+// only from 127.0.0.1/::1, so an operator with curl and the token file can test
+// the endpoint without writing a signature. It cannot be used from the network.
+func (p *publisher) authorize(r *http.Request, body []byte) (bool, string) {
 	if len(p.token) == 0 {
-		return false
+		return false, "the endpoint has no token configured"
 	}
-	const prefix = "Bearer "
-	h := r.Header.Get("Authorization")
-	if len(h) <= len(prefix) || h[:len(prefix)] != prefix {
-		return false
+	if ts, sig := r.Header.Get("X-B10-Timestamp"), r.Header.Get("X-B10-Signature"); sig != "" && ts != "" {
+		when, err := strconv.ParseInt(ts, 10, 64)
+		if err != nil {
+			return false, "unparsable timestamp"
+		}
+		if d := time.Since(time.Unix(when, 0)); d > publishClockSkew || d < -publishClockSkew {
+			return false, "timestamp outside the replay window"
+		}
+		want := signPublish(p.token, ts, body)
+		got, err := hex.DecodeString(sig)
+		if err != nil {
+			return false, "signature is not hex"
+		}
+		if hmac.Equal(got, want) {
+			return true, ""
+		}
+		return false, "signature does not match the body"
 	}
-	got := []byte(h[len(prefix):])
-	return len(got) == len(p.token) && subtle.ConstantTimeCompare(got, p.token) == 1
+	if loopback(r.RemoteAddr) {
+		const prefix = "Bearer "
+		h := r.Header.Get("Authorization")
+		if len(h) > len(prefix) && h[:len(prefix)] == prefix {
+			got := []byte(h[len(prefix):])
+			if len(got) == len(p.token) && subtle.ConstantTimeCompare(got, p.token) == 1 {
+				return true, ""
+			}
+			return false, "bad bearer token"
+		}
+	}
+	return false, "no signature, and no bearer token from a loopback client"
+}
+
+// signPublish is the signature over a snapshot: timestamp, a dot, then the body.
+// The dot is there so a timestamp cannot be extended into a body ("1700" + "." +
+// "123" is unambiguous, "1700123" is not).
+func signPublish(token []byte, ts string, body []byte) []byte {
+	m := hmac.New(sha256.New, token)
+	m.Write([]byte(ts))
+	m.Write([]byte("."))
+	m.Write(body)
+	return m.Sum(nil)
+}
+
+func loopback(remote string) bool {
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		host = remote
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // publishedHeight returns the height in the file already published. A missing
