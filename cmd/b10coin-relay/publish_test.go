@@ -9,13 +9,16 @@ package main
 // is replaced in one step, so a reader never sees half of it.
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestPublisher(t *testing.T) (*publisher, string) {
@@ -24,10 +27,29 @@ func newTestPublisher(t *testing.T) (*publisher, string) {
 	return newPublisher(dir, []byte("a-token-long-enough-to-be-real")), dir
 }
 
-func post(p *publisher, token, body string) *httptest.ResponseRecorder {
+// signedPost is the real thing: HMAC over "timestamp.body", no token on the
+// wire. httptest's request comes from 192.0.2.1 (not loopback), so this is the
+// only shape a network peer has.
+func signedPost(t *testing.T, p *publisher, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	sig := hex.EncodeToString(signPublish(p.token, ts, []byte(body)))
+	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body))
+	req.Header.Set("X-B10-Timestamp", ts)
+	req.Header.Set("X-B10-Signature", sig)
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	return rec
+}
+
+// bearerPost is the loopback convenience path.
+func bearerPost(p *publisher, token, body string, loopbackAddr bool) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if loopbackAddr {
+		req.RemoteAddr = "127.0.0.1:54321"
 	}
 	rec := httptest.NewRecorder()
 	p.ServeHTTP(rec, req)
@@ -53,7 +75,7 @@ const goodToken = "a-token-long-enough-to-be-real"
 
 func TestPublishStoresTheSnapshot(t *testing.T) {
 	p, dir := newTestPublisher(t)
-	rec := post(p, goodToken, `{"chain_id":"b10coin-simnet-3","height":19000000,"blocks":[]}`)
+	rec := signedPost(t, p, `{"chain_id":"b10coin-simnet-3","height":19000000,"blocks":[]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
@@ -80,7 +102,7 @@ func TestPublishRefusesWithoutTheToken(t *testing.T) {
 		{"prefix only", "Bearer "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := post(p, tc.token, `{"height":19000000}`)
+			rec := bearerPost(p, tc.token, `{"height":19000000}`, false)
 			if rec.Code != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want 401", rec.Code)
 			}
@@ -121,7 +143,7 @@ func TestPublishRejectsBadBodies(t *testing.T) {
 			if name == "oversize" {
 				want = http.StatusRequestEntityTooLarge
 			}
-			rec := post(p, goodToken, body)
+			rec := signedPost(t, p, body)
 			if rec.Code != want {
 				t.Fatalf("status = %d, want %d (body %q)", rec.Code, want, rec.Body.String())
 			}
@@ -137,10 +159,10 @@ func TestPublishRejectsBadBodies(t *testing.T) {
 // whenever that seat happened to be the last to post.
 func TestPublishIgnoresASnapshotBehindThePublishedOne(t *testing.T) {
 	p, dir := newTestPublisher(t)
-	if rec := post(p, goodToken, `{"height":19203000}`); rec.Code != http.StatusOK {
+	if rec := signedPost(t, p, `{"height":19203000}`); rec.Code != http.StatusOK {
 		t.Fatalf("seed publish: %d", rec.Code)
 	}
-	rec := post(p, goodToken, `{"height":18108770}`) // the Mac's replaying height
+	rec := signedPost(t, p, `{"height":18108770}`) // the Mac's replaying height
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d; a behind snapshot is ignored, not an error", rec.Code)
 	}
@@ -162,15 +184,15 @@ func TestPublishIgnoresASnapshotBehindThePublishedOne(t *testing.T) {
 
 func TestPublishAcceptsTheSameOrAHigherHeight(t *testing.T) {
 	p, dir := newTestPublisher(t)
-	if rec := post(p, goodToken, `{"height":19203000}`); rec.Code != http.StatusOK {
+	if rec := signedPost(t, p, `{"height":19203000}`); rec.Code != http.StatusOK {
 		t.Fatal("seed publish failed")
 	}
 	// Equal: two seats level at the tip may both publish, and the newer file
 	// (with newer block details) is the better one.
-	if rec := post(p, goodToken, `{"height":19203000,"marker":"second"}`); rec.Code != http.StatusOK {
+	if rec := signedPost(t, p, `{"height":19203000,"marker":"second"}`); rec.Code != http.StatusOK {
 		t.Fatalf("equal height refused: %d", rec.Code)
 	}
-	if rec := post(p, goodToken, `{"height":19203100}`); rec.Code != http.StatusOK {
+	if rec := signedPost(t, p, `{"height":19203100}`); rec.Code != http.StatusOK {
 		t.Fatalf("higher height refused: %d", rec.Code)
 	}
 	if h, _ := readHeight(t, dir); h != 19203100 {
@@ -189,7 +211,7 @@ func TestPublishRecoversFromACorruptPublishedFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, publishFileName), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if rec := post(p, goodToken, `{"height":5}`); rec.Code != http.StatusOK {
+	if rec := signedPost(t, p, `{"height":5}`); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	if h, _ := readHeight(t, dir); h != 5 {
@@ -207,5 +229,55 @@ func TestPublishNeedsATokenAndADirectory(t *testing.T) {
 	}
 	if err := validatePublish(filepath.Join(dir, "live"), []byte("a-token-long-enough")); err != nil {
 		t.Fatalf("a valid configuration was refused: %v", err)
+	}
+}
+
+// The two properties that make the signature worth having: a captured request
+// cannot be replayed later, and a signature cannot be moved to another body.
+func TestPublishSignatureIsBoundToTheBodyAndToTime(t *testing.T) {
+	p, dir := newTestPublisher(t)
+
+	t.Run("stale timestamp", func(t *testing.T) {
+		ts := strconv.FormatInt(time.Now().Add(-publishClockSkew-time.Minute).Unix(), 10)
+		body := `{"height":41}`
+		req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body))
+		req.Header.Set("X-B10-Timestamp", ts)
+		req.Header.Set("X-B10-Signature", hex.EncodeToString(signPublish(p.token, ts, []byte(body))))
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("a %s-old signature was accepted (%d)", publishClockSkew, rec.Code)
+		}
+	})
+
+	t.Run("signature moved to another body", func(t *testing.T) {
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		sig := hex.EncodeToString(signPublish(p.token, ts, []byte(`{"height":41}`)))
+		req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(`{"height":41000000}`))
+		req.Header.Set("X-B10-Timestamp", ts)
+		req.Header.Set("X-B10-Signature", sig)
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("a signature over a different body was accepted (%d)", rec.Code)
+		}
+	})
+	if _, ok := readHeight(t, dir); ok {
+		t.Fatal("a refused request wrote the file")
+	}
+}
+
+// The loopback convenience path: an operator with curl and the token file can
+// test the endpoint without writing a signature - and nobody else can.
+func TestPublishBearerWorksOnlyFromLoopback(t *testing.T) {
+	p, dir := newTestPublisher(t)
+	if rec := bearerPost(p, goodToken, `{"height":77}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("loopback bearer was refused: %d (%s)", rec.Code, rec.Body.String())
+	}
+	if h, _ := readHeight(t, dir); h != 77 {
+		t.Fatalf("height = %d, want 77", h)
+	}
+	if rec := bearerPost(p, goodToken, `{"height":78}`, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a bearer token from a network address was accepted: %d", rec.Code)
 	}
 }

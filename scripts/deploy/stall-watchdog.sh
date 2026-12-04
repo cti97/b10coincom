@@ -41,11 +41,23 @@
 #                                     enough that the round ladder has clearly
 #                                     not closed it
 #
+# ...with one refinement learned on 2026-12-04 (post-mortem §6, RC4). A level
+# committee whose seat holds NO LOCK and whose round is climbing is the F-2
+# round split: nobody is missing, nobody is locked on a competing block, and the
+# ladders simply diverge. That shape does not close by itself - the committee
+# stood at one height for three hours - but it closes in under three minutes
+# once a seat re-enters at round 0, so it does not deserve the full 30-minute
+# wait. It gets --f2-stall (10 min). A seat that HOLDS a lock keeps the hard
+# threshold: restarting a locked seat is the one thing that can turn a stall
+# into the F-3 wedge.
+#
 # Usage
 #   stall-watchdog.sh [--dry-run] [--max-stall N] [--hard-stall N] [--cooldown N] [--rpc URL] [--dir DIR]
 #
 #   --max-stall N   seconds at one height before acting   (default 900 = 15 min)
 #   --hard-stall N  seconds when the seat is NOT behind   (default 1800 = 30 min)
+#   --f2-stall N    seconds when the peers are level, no lock is held and the
+#                   round is climbing - the F-2 split (default 600 = 10 min)
 #   --cooldown N    minimum seconds between restarts      (default 1800 = 30 min)
 #   --rpc URL       node RPC                              (default http://127.0.0.1:8645)
 #   --dir DIR       node data dir                         (default /var/lib/b10coin, or
@@ -58,6 +70,7 @@ set -u
 
 MAX_STALL=900
 HARD_STALL=1800
+F2_STALL=600
 COOLDOWN=1800
 RPC="http://127.0.0.1:8645"
 DRY_RUN=0
@@ -71,6 +84,7 @@ while [ $# -gt 0 ]; do
     --dry-run)   DRY_RUN=1 ;;
     --max-stall) MAX_STALL="$2"; shift ;;
     --hard-stall) HARD_STALL="$2"; shift ;;
+    --f2-stall)   F2_STALL="$2"; shift ;;
     --cooldown)  COOLDOWN="$2"; shift ;;
     --rpc)       RPC="$2"; shift ;;
     --dir)       DIR="$2"; shift ;;
@@ -83,6 +97,8 @@ STATE="$DIR/stall-watchdog.state"
 LOG="$DIR/stall-watchdog.log"
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG"; }
+
+body=""
 
 status_height() {
   # /status is JSON and this needs the FIRST "height", which is the chain's own
@@ -149,12 +165,28 @@ peer_max=$(printf '%s' "$peers" | tr ',' '\n' | sed -n 's/.*"height"[[:space:]]*
 case "${peer_count:-}" in ''|*[!0-9]*) peer_count=0 ;; esac
 case "${peer_max:-}" in ''|*[!0-9]*) peer_max=0 ;; esac
 
+# The F-2 split: peers level, NO lock held, and the round ladder climbing.
+# Fetched here rather than reused from status_height(): that runs inside $(...),
+# i.e. in a subshell, so any variable it sets is gone by the time this line
+# runs - a lesson this script learned the hard way, twice.
+body=$(curl -s -m 5 "$RPC/status" 2>/dev/null) || body=""
+round=$(printf '%s' "$body" | grep -o '"round"[[:space:]]*:[[:space:]]*[0-9][0-9]*' | head -1 | sed 's/[^0-9]//g')
+# grep -c prints a count even when nothing matches (and still exits 1), so the
+# "|| echo 0" that looks natural here would produce "0\n0" and break every
+# numeric test below it.
+lock=$(printf '%s' "$body" | grep -c '"block"[[:space:]]*:[[:space:]]*"[0-9a-f]' 2>/dev/null)
+case "${lock:-}" in ''|*[!0-9]*) lock=0 ;; esac
+case "${round:-}" in ''|*[!0-9]*) round="" ;; esac
+
 if [ "$peer_max" -gt "$h" ]; then
   need=$MAX_STALL
   why="this seat is behind: a peer is at height $peer_max, this node at $h"
 elif [ "$peer_count" -eq 0 ]; then
   need=$HARD_STALL
   why="this seat hears no peers at all"
+elif [ "$lock" -eq 0 ] && [ -n "$round" ] && [ "$round" -gt 20 ]; then
+  need=$F2_STALL
+  why="peers are level at $h, no lock is held and the round is $round: the round ladders have diverged (F-2)"
 else
   need=$HARD_STALL
   why="peers are level at $h, so the committee is stuck together (a restart of a healthy seat re-pays the round ladder)"

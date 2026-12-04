@@ -35,7 +35,7 @@ EOF
   printf '100\n%s\n0\n\n' "$since" >"$tmp/stall-watchdog.state"
 
   PATH="$tmp/bin:$PATH" sh "$SCRIPT" --dir "$tmp" --dry-run \
-    --max-stall 10 --hard-stall 20 >/dev/null 2>&1
+    --max-stall 10 --hard-stall 20 --f2-stall 10 >/dev/null 2>&1
   got_exit=$?
   got_log=$(cat "$tmp/stall-watchdog.log" 2>/dev/null || true)
 
@@ -70,6 +70,19 @@ run_case "level: waits past max-stall" \
 run_case "level: restarts at hard-stall" \
   '{"height":100,"consensus":{"height":100,"round":30,"step":"propose","peers":[{"seat":0,"height":100},{"seat":1,"height":100}]}}' \
   25 10 "peers are level at 100"
+
+# The F-2 split, learned on 2026-12-04: level peers, NO lock, climbing round.
+# This is the shape that stood for three hours and closed in three minutes once
+# a seat re-entered at round 0 - so it gets 10 minutes, not 30.
+run_case "F-2 split: restarts at f2-stall" \
+  '{"height":100,"consensus":{"height":100,"round":300,"step":"propose","peers":[{"seat":0,"height":100},{"seat":1,"height":100}]}}' \
+  12 10 "round ladders have diverged"
+
+# ...but a seat that HOLDS a lock keeps the hard threshold: restarting a locked
+# seat is the one thing that can turn a stall into the F-3 wedge.
+run_case "level with a lock: keeps the hard threshold" \
+  '{"height":100,"consensus":{"height":100,"round":300,"step":"precommit","lock":{"height":100,"round":299,"block":"c08363b5"},"peers":[{"seat":0,"height":100},{"seat":1,"height":100}]}}' \
+  12 0 "peers are level at 100"
 
 # Hearing nobody is a link wedge, not a healthy seat: wait for the hard
 # threshold, then re-dial.

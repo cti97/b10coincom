@@ -100,8 +100,22 @@ if [ ! -r "$TOKEN_FILE" ]; then
 fi
 TOKEN=$(tr -d '\r\n' < "$TOKEN_FILE")
 : "${PUBLISH_URL:=https://b10coin.com/publish}"
+
+# SIGN the body, do not send the token (the relay's own gate works this way for
+# the same reason): the endpoint sits behind a proxy whose origin leg may be
+# plain HTTP, and a bearer header would be the secret in the clear on that hop.
+# The timestamp bounds replay to the relay's five-minute window.
+TS=$(date +%s)
+SIG=$(python3 - "$TOKEN" "$TS" "$work/chain.json" <<'PY'
+import hashlib, hmac, sys
+token, ts, path = sys.argv[1], sys.argv[2], sys.argv[3]
+body = open(path, "rb").read()
+print(hmac.new(token.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest())
+PY
+)
 curl -fsS -m 8 -X POST \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "X-B10-Timestamp: $TS" \
+  -H "X-B10-Signature: $SIG" \
   -H "Content-Type: application/json" \
   --data-binary @"$work/chain.json" \
   "$PUBLISH_URL" >/dev/null || exit 0

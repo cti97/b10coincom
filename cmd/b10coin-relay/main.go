@@ -44,6 +44,7 @@ Usage:
                 [--write-timeout SECONDS] [--read-timeout SECONDS]
                 [--keepalive SECONDS] [--access-token-file PATH]
                 [--access-timeout SECONDS] [--external-allowlist]
+                [--publish-addr ADDR] [--publish-dir DIR]
   b10coin-relay --help
 
 Every validator connects OUTBOUND to this relay (inbound to a home machine
@@ -198,6 +199,16 @@ enforce any of it)
   N-7). An honest client answers immediately; a socket silent for this long is
   a scanner. It is also the bound the deploy recipe quotes for a dial that
   answers nothing, so the two cannot disagree.
+
+  --publish-addr (empty = OFF) starts the snapshot endpoint: seats POST the
+  public chain.json here instead of one machine SSHing into the website
+  directory, so the page keeps updating whichever seat is running. It needs
+  --access-token-file (the same token the seats already hold) and --publish-dir,
+  and refuses to start without either: an unauthenticated endpoint that writes
+  a served file is a defacement primitive. A snapshot whose height is BELOW the
+  published one is ignored, so a seat that is replaying cannot roll the page
+  back. --publish-dir must be listed in the unit's ReadWritePaths, since
+  ProtectSystem=strict leaves it read-only otherwise.
 
   --external-allowlist acknowledges that this relay listens on a WILDCARD
   address with NO access token because something outside this process already
