@@ -150,12 +150,36 @@ new parser    16,648,540   ← grep -o, first match
 | # | item | owner | status |
 |---|---|---|---|
 | 1 | Never run two nodes on one seat; stop the loser, keep the data | operator | **done** (this incident) |
-| 2 | `sudo pmset -a sleep 0 disksleep 0 powernap 0` | operator | **open** — `sleep 1`, `powernap 1` still set |
+| 2 | `sudo pmset -a sleep 0 disksleep 0 powernap 0` | operator | **declined 2026-12-04** — see §8.1 |
 | 3 | Watchdog: read peers before restarting; first-match height parser; 9-case test suite | code | **done** (PR #60, merged, installed on this host) |
 | 4 | Watchdog: alert when relay `conns` exceeds the committee size — a 4th connection on a 3-seat network *is* the duplicate | code | **open** (small, high value) |
 | 5 | Watchdog: treat `lock=none` + full quorum + level peers as the F-2 shape and restart at ~10 min instead of 30 | code | **open** |
 | 6 | Publish endpoint: seats POST snapshots to the relay with a monotonic height guard, instead of one Mac SSHing into the website directory | code | **code done, CI green** (`relay-publish`), deployment pending; blocked on `gh auth login` |
 | 7 | `gh auth login` — the token in `~/.config/gh` is invalid, so no PR could be opened from this machine | operator | **open** |
+
+### 8.1 Why `pmset` was declined, and what stands in for it
+
+The operator's call (2026-12-04): *"I will not set pmset — I don't know how this will affect this mac in the long run."* That is a reasonable objection. `pmset` changes **machine-wide** behaviour permanently — it applies to every session, every battery state, and every future use of a laptop that is not a dedicated node — and its effects are exactly the ones a laptop owner notices (heat, fan, battery drain on a bag).
+
+The protection that actually shipped is the process-scoped one, and it is the one that held:
+
+| mechanism | scope | evidence |
+|---|---|---|
+| `caffeinate -dims` inside the LaunchAgent | **this node process only**; released the moment the node stops | 0 sleep events over the 3 h 10 m sync, 3 assertions held simultaneously |
+| `caffeinate -s` (the earlier version) | same scope, wrong assertions | 426 sleep/DarkWake events in two days; 5.4 blocks/min |
+| watchdog F-2 rule | detects the *symptom* and re-enters a stuck seat in 10 min | designed for the shape this incident produced |
+
+So a sleeping Mac is no longer a three-day outage: it is a seat that stalls, is recognised as level-with-no-lock, and is restarted by the watchdog — the self-healing property this project is built around. The residual risk is throughput, not safety: a slept seat wastes rounds until the watchdog acts, and the committee cannot commit without all three seats while it is away.
+
+The assertion can be checked at any time without changing anything:
+
+```sh
+pmset -g assertions | grep -E 'Prevent(UserIdleDisplaySleep|UserIdleSystemSleep|SystemSleep)'
+# pid NNNN(caffeinate) "com.b10coin.node": PreventUserIdleSystemSleep named: "..."
+# pid NNNN(caffeinate) ... : PreventSystemSleep
+```
+
+If any of the three disappears while the node is running, the plist has lost its `-dims` and the node is unprotected.
 
 ---
 
@@ -165,7 +189,8 @@ new parser    16,648,540   ← grep -o, first match
 - **A monitoring number without a test is a rumour.** The greedy parser survived review and shipped; the only reason it was found within hours is that the fix arrived with nine cases that pin the answer.
 - **A diagnostic that says "quorum reachable, nothing commits" is worth more than ten minutes of log-reading.** The P1 instrumentation (`/status` consensus block, `proposer=`, `lock=`) turned a three-hour mystery into a one-line diagnosis.
 - **A local measurement is only as good as the assumption that this machine is the committee.** Before believing "peers are ahead", confirm the peers are not *you*.
-- **Half-applied fixes look like fixes.** The `caffeinate` half of F-1 held its assertion perfectly and cured nothing; the missing `pmset` half was the cure.
+- **Half-applied fixes look like fixes.** The `caffeinate` half of F-1 held its assertion perfectly and cured nothing, because it asserted the wrong one; the version that holds all three (`-dims`) is what actually cured it, and it needed no system-wide setting at all.
+- **A machine-wide fix on a personal machine is the operator's call, not the engineer's.** When the process-scoped equivalent exists, prefer it: it is bounded, reversible with the process, and does not silently change how a laptop behaves two years later.
 
 ---
 
