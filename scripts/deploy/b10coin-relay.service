@@ -67,6 +67,10 @@ Environment=B10COIN_RELAY_ADDR=:7001
 # reads as "no token".
 Environment=B10COIN_RELAY_TOKEN=
 
+# The publish endpoint is deliberately NOT in this line: it needs a literal
+# ReadWritePaths, which cannot be parameterised, so enabling it is a drop-in -
+# see b10coin-relay-publish.conf beside this unit. As shipped, the relay writes
+# nothing anywhere.
 ExecStart=/opt/b10coin/b10coin-relay --addr ${B10COIN_RELAY_ADDR} \
     --access-token-file ${B10COIN_RELAY_TOKEN} \
     --external-allowlist
