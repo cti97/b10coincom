@@ -1,8 +1,13 @@
 #!/bin/sh
-# Push a live chain snapshot to the public page on the VPS.
-# Run by launchd (com.b10coin.push) every 15 s. Silent on failure: a page with a
-# stale "updated" age is the correct display for a node that is down, and a
-# crash-looping pusher would be worse than a missing update.
+# Publish a live chain snapshot, from whichever seat this runs on.
+# Run by launchd/systemd on every seat, every 15 s. Silent on failure: a page
+# with a stale "updated" age is the correct display for a node that is down, and
+# a crash-looping pusher would be worse than a missing update.
+#
+# It POSTs to the relay (https://b10coin.com/publish), which owns the file and
+# refuses a snapshot behind the published one. The old version SSHed into the
+# VPS and wrote the website directory directly, which made the page depend on
+# one particular machine and put a website key on a laptop.
 #
 # The snapshot carries a measured block rate. The page used to compute one in
 # the browser from successive polls, which meant every reload showed "—" until
@@ -13,8 +18,6 @@
 # the chain has not moved for more than a minute.
 set -eu
 API=http://127.0.0.1:8645
-DEST=b17g0d@93.115.53.244
-DIR=/usr/share/nginx/b10coin.com/html/live
 STATE="$HOME/b10coin-node/push-rate.state"
 
 work=$(mktemp -d)
@@ -81,6 +84,38 @@ with open(tmp, "w") as f:
 os.replace(tmp, state_path)
 PY
 
-# One round trip, atomic on the far side: a reader never sees a half file.
-ssh -o BatchMode=yes -o ConnectTimeout=6 "$DEST" \
-  "cat > $DIR/chain.json.new && mv $DIR/chain.json.new $DIR/chain.json" < "$work/chain.json"
+# POST, do not SSH (audit: the page must not depend on one particular machine).
+# The relay on the VPS owns the file and applies a MONOTONIC guard: a snapshot
+# whose height is below the published one is ignored, so a seat that is
+# replaying cannot roll the public page back. The token is the same one this
+# seat already uses to reach the relay, read from the file the node reads.
+#
+# HTTPS rather than the relay's raw port: the token travels in a header, and on
+# the raw port it would travel in clear.
+TOKEN_FILE=${B10_RELAY_TOKEN_FILE:-$HOME/.config/b10coin/relay.token}
+if [ ! -r "$TOKEN_FILE" ]; then
+  # No credential means no publish; the page keeps its last snapshot and its
+  # age, which is the honest display for "this seat cannot report".
+  exit 0
+fi
+TOKEN=$(tr -d '\r\n' < "$TOKEN_FILE")
+: "${PUBLISH_URL:=https://b10coin.com/publish}"
+
+# SIGN the body, do not send the token (the relay's own gate works this way for
+# the same reason): the endpoint sits behind a proxy whose origin leg may be
+# plain HTTP, and a bearer header would be the secret in the clear on that hop.
+# The timestamp bounds replay to the relay's five-minute window.
+TS=$(date +%s)
+SIG=$(python3 - "$TOKEN" "$TS" "$work/chain.json" <<'PY'
+import hashlib, hmac, sys
+token, ts, path = sys.argv[1], sys.argv[2], sys.argv[3]
+body = open(path, "rb").read()
+print(hmac.new(token.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest())
+PY
+)
+curl -fsS -m 8 -X POST \
+  -H "X-B10-Timestamp: $TS" \
+  -H "X-B10-Signature: $SIG" \
+  -H "Content-Type: application/json" \
+  --data-binary @"$work/chain.json" \
+  "$PUBLISH_URL" >/dev/null || exit 0
