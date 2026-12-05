@@ -274,8 +274,8 @@ func reachByWork(vs []*Validator, target uint64, cadence, stallFor time.Duration
 			}
 		}
 		if waited := now.Sub(lastAt); waited > reachAllowance(target-last, perBlock, stallFor) {
-			return fmt.Errorf("no height advanced for %s (heights %v, target %d, measured %s per block): the fixture is not making progress, so this is a stall and not a slow run",
-				waited, heightsOf(vs), target, perBlock)
+			return fmt.Errorf("no height advanced for %s (heights %v, target %d, measured %s per block): the fixture is not making progress, so this is a stall and not a slow run\n  %s",
+				waited, heightsOf(vs), target, perBlock, stallSnapshot(vs))
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -583,3 +583,40 @@ func TestAStalledRunNamesItsMechanism(t *testing.T) {
 // to observe the tear at all, and the gate-removal mutant passed 31 of those
 // runs. The deterministic test pins the same production gate without any
 // scheduling dependence.
+
+// stallSnapshot is what a liveness failure has to say to be useful: for every
+// validator, the height it stands at, the round and step it is judging, the
+// power it can reach against the committee's total, how many peers it holds,
+// and the promise it is carrying.
+//
+// The four numbers together name the failure instead of describing the symptom:
+//
+//   - equal heights, spread-out rounds, no locks     -> a round split (F-2)
+//   - equal heights, one lock, the rest without      -> the lock wedge (F-3)
+//   - power short of the total on every seat         -> lost peers, not consensus
+//   - rounds advancing while heights do not          -> the committee is voting
+//     into rounds nobody shares
+//   - `refused` climbing                              -> proposals are arriving
+//     and being rejected, so the
+//     fault is in what is proposed,
+//     not in what is missing
+//
+// The 2026-12-04 production incident cost three days precisely because the
+// numbers that would have named it were absent from every report; a test that
+// fails with "no progress" and nothing else repeats that mistake at CI speed.
+func stallSnapshot(vs []*Validator) string {
+	var b strings.Builder
+	for i, v := range vs {
+		if i > 0 {
+			b.WriteString(" | ")
+		}
+		fmt.Fprintf(&b, "#%d h=%d r=%d step=%s power=%d/%d peers=%d refused=%d",
+			i, v.Height(), v.Round(), v.Step(), v.Quorum(), v.TotalPower(), v.PeerCount(), v.RefusedBeforeVerify())
+		if st := v.ConsensusStatus(); st != nil && st.Lock != nil {
+			fmt.Fprintf(&b, " lock=%d/%d/%s", st.Lock.Height, st.Lock.Round, st.Lock.Block)
+		} else {
+			b.WriteString(" lock=none")
+		}
+	}
+	return b.String()
+}
