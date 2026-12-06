@@ -170,6 +170,9 @@ type ValidatorConfig struct {
 	// Genesis is the shared committee document (nil: fixture mode). It
 	// replaces the committee-size flag as the committee's source of truth.
 	Genesis *genesis.Genesis
+	// DisableRoundChange turns Stage B off for this seat (control runs only;
+	// see consensus.Config.DisableRoundChange).
+	DisableRoundChange bool
 	// Key is this validator's Ed25519 private key. Required in genesis-file
 	// mode; ignored (derived instead) in fixture mode.
 	Key ed25519.PrivateKey
@@ -634,6 +637,7 @@ func StartValidator(cfg ValidatorConfig) (*Validator, error) {
 		TimeoutBase: cfg.TimeoutBaseMS,
 		TimeoutStep: cfg.TimeoutStepMS,
 		PowerCapNum: capNum, PowerCapDen: capDen,
+		DisableRoundChange: cfg.DisableRoundChange,
 	}
 	if err := ccfg.Validate(); err != nil {
 		return nil, err
