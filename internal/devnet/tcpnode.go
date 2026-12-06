@@ -455,6 +455,11 @@ type Validator struct {
 	// Guarded by mu, the lock rebuildDriver and this latch share; a successful
 	// rebuild clears it so a later failure is reported again.
 	rebuildFailLogged bool
+	// prunedPullLogged latches the one-line diagnosis of a catch-up that
+	// cannot succeed: this node is below a peer's pruning horizon. Cleared by
+	// the next successful pull, so a later episode (after a restore) says it
+	// again. See maybeCatchUp.
+	prunedPullLogged bool
 
 	// stall is the once-per-height stall reporter's memory (stall.go): the
 	// height it last reported and whether it has reported there. Guarded by mu,
@@ -1714,6 +1719,9 @@ func (v *Validator) maybeCatchUp() {
 		// that the chain moved by a pull (see its field comment), and it was
 		// wrong to fold the local rejoin into the same number.
 		v.adopted.Add(after - before)
+		v.mu.Lock()
+		v.prunedPullLogged = false
+		v.mu.Unlock()
 		if rerr := v.rebuildDriver(); rerr != nil {
 			// A rebuild that fails AFTER a successful adoption is THIS node's
 			// failure to rejoin, not the peer's failure to serve (audit B-1).
@@ -1741,6 +1749,31 @@ func (v *Validator) maybeCatchUp() {
 		}
 	}
 	if err != nil || (after < peerH && after == before) {
+		// A PRUNED RANGE IS NOT A TRANSIENT FAILURE. When this node is below a
+		// peer's horizon the blocks it needs were deleted on purpose, on every
+		// seat that pruned that far: retrying, demoting and re-asking cannot
+		// produce them, and the failure otherwise looks exactly like a network
+		// stall - the node sits at its checkpoint height and never votes while
+		// the refusal is logged only by the peer (bug 2026-12-06). Say it once,
+		// on the node that is stuck, with the only action that works.
+		// The peer may refuse in words ("pruned history") or simply not answer;
+		// either way the shape is the same and this node can see it locally: a
+		// taller peer exists and the pull gained nothing. A node with a
+		// checkpoint base is the one that can be stranded by pruning, but a
+		// node at genesis is equally stuck once the committee has pruned -
+		// both must say so rather than sit silent.
+		if after == before {
+			v.mu.Lock()
+			first := !v.prunedPullLogged
+			v.prunedPullLogged = true
+			v.mu.Unlock()
+			if first {
+				log.Printf("b10coin: this node cannot catch up from %s: it is at height %d (its history starts at %d) and the peer is taller, so if the committee pruned past this checkpoint the blocks in between no longer exist and retrying CANNOT fix it - restore this seat from the NEWEST checkpoint any seat holds, taken after the committee is stopped: %v",
+					shortKey(who), before, v.ch.Base(), err)
+			}
+			v.demotePeer(who, via, after)
+			return
+		}
 		// Demote this member's PATH, not the transport name and not the whole
 		// member: an honest member behind the same relay must not be penalised
 		// for this one's failure (F1), and this member's other sockets must
@@ -1790,6 +1823,25 @@ func (v *Validator) syncWorker() {
 			}
 		}
 	}
+}
+
+// shortKey is the first eight hex characters of an ed25519 key's text form,
+// which is how every other log line names a member.
+func shortKey(k string) string {
+	if len(k) <= 8 {
+		return k
+	}
+	return k[:8]
+}
+
+// PullRefusedByPrune reports whether the last failed pull (or the current
+// episode of failures) was refused because this node sits below a peer's
+// pruning horizon. It is what the restore drill's control asserts on: the
+// node must name its own dead end, not leave it to the peer's log.
+func (v *Validator) PullRefusedByPrune() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.prunedPullLogged
 }
 
 // SyncRequestsDropped counts BLOCK_SYNC requests shed by the bounded async
