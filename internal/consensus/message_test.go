@@ -374,3 +374,43 @@ func TestDecodeVotesDoesNotPreallocateAHostileCount(t *testing.T) {
 		t.Fatalf("a two-vote justification decoded to %d votes; the count cap must not refuse frames the bytes can hold", len(got))
 	}
 }
+
+// Stage B step 1: a round change rides the vote envelope. The shape a receiver
+// needs is (height, round, key, signature) - Vote's - and Type is inside
+// SigningHash, so a prevote signature can never be replayed as an announcement,
+// nor the other way round. Nothing tallies type 4 into a VoteSet.
+func TestARoundChangeRidesTheVoteEnvelopeAndIsDomainSeparated(t *testing.T) {
+	pub, priv, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := [32]byte{0xab, 0xcd}
+	ann := &Vote{Type: MsgRoundChange, Height: 7, Round: 31, BlockID: prepared, Validator: pub}
+	h := ann.SigningHash()
+	ann.Sig = crypto.Sign(priv, h[:])
+
+	got, err := DecodeVote(EncodeVote(ann))
+	if err != nil {
+		t.Fatalf("a round change does not decode from its own envelope: %v", err)
+	}
+	if got.Type != MsgRoundChange || got.Round != 31 || got.BlockID != prepared || got.Height != 7 {
+		t.Fatalf("decoded round change = %+v, want height 7 round 31 prepared %x", got, prepared)
+	}
+	if err := got.Verify(); err != nil {
+		t.Fatalf("a signed round change does not verify: %v", err)
+	}
+
+	// Domain separation: the same fields signed as a PREVOTE must not verify
+	// as an announcement, or one message could be replayed as the other.
+	asPrevote := &Vote{Type: MsgPrevote, Height: 7, Round: 31, BlockID: prepared, Validator: pub}
+	ph := asPrevote.SigningHash()
+	asPrevote.Sig = crypto.Sign(priv, ph[:])
+	if err := got.Verify(); err != nil {
+		t.Fatalf("the genuine announcement stopped verifying: %v", err)
+	}
+	replay := *asPrevote
+	replay.Type = MsgRoundChange
+	if replay.Verify() == nil {
+		t.Fatal("a prevote's signature verifies as a round change: the Type is not covered")
+	}
+}
