@@ -84,6 +84,12 @@ func startStakingNet(t *testing.T, g *genesis.Genesis) []*Validator {
 		}
 		vs[i] = v
 	}
+	// TEARDOWN. Every seat holds a tick loop that keeps committing, and each
+	// commit can write a lock proof; without this the TemporaryDir cleanup
+	// races a writer that is still running and fails with "directory not
+	// empty" (seen in CI on TestABondUnbondWithdrawLifecycleOnARealChain,
+	// under -race). Registered AFTER the TempDirs, so LIFO runs it first.
+	t.Cleanup(func() { closeAll(vs) })
 	addrs := make([]string, 0, stakingSeats-1)
 	for i, v := range vs {
 		for j, w := range vs {
