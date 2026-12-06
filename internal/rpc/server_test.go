@@ -1253,9 +1253,13 @@ func TestTheNewFieldsAreAdditiveForAnOldClient(t *testing.T) {
 	}
 	m5 := []string{"chain_id", "height", "head_hash", "state_root", "mempool",
 		"genesis_hash", "min_fee_sparks", "min_stake_sparks", "epoch_blocks", "unbonding_epochs", "committee_size"}
-	m6 := append(append([]string{}, m5...), "claim_amount_sparks")
+	// Every key beyond the M5 set is an ADDITION and must be listed here: the
+	// count is what catches a rename or a drop, which an old client reads as a
+	// missing field. "base" is the restore horizon (bug 2026-12-06): additive,
+	// so an M5 client ignores it, and absent from M5's set by construction.
+	m6 := append(append([]string{}, m5...), "claim_amount_sparks", "base")
 	if len(fields) != len(m6) {
-		t.Fatalf("/status carries %d keys, want the %d M5 keys plus claim_amount_sparks: %v", len(fields), len(m5), keysOf(fields))
+		t.Fatalf("/status carries %d keys, want the %d M5 keys plus claim_amount_sparks and base: %v", len(fields), len(m5), keysOf(fields))
 	}
 	for _, k := range m6 {
 		if _, ok := fields[k]; !ok {
