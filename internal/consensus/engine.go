@@ -1057,6 +1057,50 @@ func (e *Engine) noteFuture(idx int, v *Vote) {
 	}
 }
 
+// roundChangeTarget judges one announcement against the local round and is the
+// whole of the Stage B safety bound, kept pure so it can be tested without an
+// engine: an announcement moves the round only when it is strictly ABOVE the
+// local round and at most maxRoundEscalation ahead of it.
+//
+// No quorum is required, and that is deliberate (plan 2026-12-06 §4): under
+// quorum = the whole committee a split can never produce a quorum of
+// announcements, so a quorum gate would do nothing in exactly the shape this
+// mechanism exists to heal. Moving rounds is free - a seat still commits
+// nothing without a certificate and its lock is untouched - so following one
+// bounded announcement is safe.
+//
+// The stride bound is what stops a single seat parking the committee: without
+// it one buggy or Byzantine member could name math.MaxUint32 and eject every
+// peer from the height. The unsigned subtraction makes a wrapped round fail the
+// bound rather than pass it.
+func roundChangeTarget(local, announced uint32) (uint32, bool) {
+	if announced <= local || announced-local > maxRoundEscalation {
+		return 0, false
+	}
+	return announced, true
+}
+
+// onRoundChange applies one announcement: membership before signature (audit
+// C-8), then the pure rule above, then entry. enterRound does NOT clear a lock
+// and does not adopt a proposal for the new round unless one is already pending
+// for it - which is the same discipline a timeout jump follows.
+func (e *Engine) onRoundChange(v *Vote) error {
+	if v.Height != e.height {
+		return nil
+	}
+	target, ok := roundChangeTarget(e.round, v.Round)
+	if !ok {
+		return nil
+	}
+	if e.cfg.IndexOf(v.Validator) < 0 {
+		return nil
+	}
+	if err := v.Verify(); err != nil {
+		return err
+	}
+	return e.enterRound(target)
+}
+
 // onVote tallies one vote, in its own round (audit C-3), when that round is
 // within the retention window; a future round's vote is buffered into that
 // round's set (and a precommit quorum there commits at once), and a past
@@ -1070,6 +1114,9 @@ func (e *Engine) noteFuture(idx int, v *Vote) {
 // non-member's frame therefore costs no signature evaluation and reaches no
 // tally, whether it names the current round, a buffered one, or one far ahead.
 func (e *Engine) onVote(v *Vote) error {
+	if v.Type == MsgRoundChange {
+		return e.onRoundChange(v)
+	}
 	if v.Height != e.height {
 		e.diag.otherHeight++
 		return nil // another height: behind us or not reached, not ours to judge
