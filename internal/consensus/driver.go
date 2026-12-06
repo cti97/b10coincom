@@ -582,6 +582,10 @@ func (d *Driver) reAdd(txs []types.Tx, cause error) error {
 // committee's and neither side's votes are any longer tallied at the other's
 // round - reports AppendRefused false and a round that keeps climbing. It is
 // the round number, not the height, that says which one this is.
+// AnnouncementsFollowed is how many times this seat was TOLD a round it then
+// entered (Stage B). A timeout adds zero; only a peer's valid announcement does.
+func (d *Driver) AnnouncementsFollowed() uint64 { return d.eng.AnnouncementsFollowed() }
+
 func (d *Driver) Round() uint32 { return d.eng.Round() }
 
 // LockInfo reports the engine's lock, or false when it holds none.

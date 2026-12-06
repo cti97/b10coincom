@@ -1036,6 +1036,17 @@ func (v *Validator) Height() uint64 { return v.ch.Height() }
 // run needs it: the committed height alone cannot distinguish a parked node
 // (AppendRefused, a round that stopped) from one churning its round ladder past
 // the committee's.
+// AnnouncementsFollowed counts the rounds this seat entered because a peer
+// announced them (Stage B), as opposed to walking to them on its own timeouts.
+func (v *Validator) AnnouncementsFollowed() uint64 {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.drv == nil {
+		return 0
+	}
+	return v.drv.AnnouncementsFollowed()
+}
+
 func (v *Validator) Round() uint32 {
 	v.mu.Lock()
 	defer v.mu.Unlock()
