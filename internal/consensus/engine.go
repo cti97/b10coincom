@@ -100,6 +100,10 @@ type Engine struct {
 	round  uint32
 	step   Step
 
+	// followed counts announcements that moved this engine's round: the
+	// structural evidence of Stage B doing its work (see AnnouncementsFollowed).
+	followed uint64
+
 	lk         lock
 	proposal   *types.Block // the block this validator is judging this round
 	proposalEn *Proposal    // the envelope it arrived in: carries ValidRound/Justification
@@ -923,6 +927,12 @@ func (e *Engine) emitVote(typ MsgType, id [32]byte) error {
 	return nil
 }
 
+// followed counts the announcements that actually moved this engine's round.
+// It is the structural evidence that a seat was TOLD a round rather than walking
+// to it: a timeout can only ever add one to it, so a non-zero value after a heal
+// is proof the heal came from following, not from the ladder coinciding.
+func (e *Engine) AnnouncementsFollowed() uint64 { return e.followed }
+
 // emitRoundChange announces the round this engine is in to every peer (Stage
 // B). It is NOT fed back into the local tally the way emitVote is: the engine
 // is already in the round it announces, and its own announcement is meant for
@@ -1139,7 +1149,11 @@ func (e *Engine) onRoundChange(v *Vote) error {
 	if err := v.Verify(); err != nil {
 		return err
 	}
-	return e.enterRound(target)
+	if err := e.enterRound(target); err != nil {
+		return err
+	}
+	e.followed++
+	return nil
 }
 
 // onVote tallies one vote, in its own round (audit C-3), when that round is

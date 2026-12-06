@@ -184,3 +184,49 @@ func TestASplitHealsOnTheHighestAnnouncementInOneExchange(t *testing.T) {
 		}
 	}
 }
+
+// The counter is the structural evidence Stage B works, so it must be exactly
+// right: a timeout moves a seat one round and is NOT following; a valid
+// announcement moves it to the announced round and IS. A test that sampled
+// rounds over the wire could not tell these apart when a round lived for less
+// than the sampling period - this can, because the engine counts the event.
+func TestATimeoutAddsNothingToTheFollowCounterAndAnAnnouncementAddsOne(t *testing.T) {
+	g := genesis.Devnet()
+	vals := []genesis.Validator{testValidator(0, 1), testValidator(1, 1), testValidator(2, 1)}
+	g.Validators = vals
+	g.Params.CommitteeSize = 3
+	cfg := Config{Committee: vals, TimeoutBase: roundBase, TimeoutStep: roundStep, PowerCapNum: 1, PowerCapDen: 3}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	parent := [32]byte{3}
+	const h = uint64(1)
+	ahead := newTestEngine(t, cfg, 0, h, parent)
+	behind := newTestEngine(t, cfg, 1, h, parent)
+
+	// Timeouts: one round each, and the counter must not move.
+	if err := behind.OnTimeout(TimeoutEvent{Height: h, Round: behind.Round()}); err != nil {
+		t.Fatal(err)
+	}
+	behind.Drain()
+	if got := behind.AnnouncementsFollowed(); got != 0 {
+		t.Fatalf("a timeout added %d to the follow counter: a timeout is walking, not following", got)
+	}
+	if got := behind.Round(); got != 1 {
+		t.Fatalf("the timeout left the seat at round %d, want 1", got)
+	}
+
+	// One announcement, and the counter must move by exactly one.
+	ann := &Vote{Type: MsgRoundChange, Height: h, Round: 6, Validator: ahead.pub}
+	ah := ann.SigningHash()
+	ann.Sig = crypto.Sign(ahead.priv, ah[:])
+	if err := behind.OnMessage(EncodeVote(ann)); err != nil {
+		t.Fatal(err)
+	}
+	if got := behind.AnnouncementsFollowed(); got != 1 {
+		t.Fatalf("following an announcement counted %d, want 1", got)
+	}
+	if got := behind.Round(); got != 6 {
+		t.Fatalf("the seat is at round %d after following an announcement for 6", got)
+	}
+}
