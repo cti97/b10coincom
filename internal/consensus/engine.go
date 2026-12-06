@@ -930,6 +930,9 @@ func (e *Engine) emitVote(typ MsgType, id [32]byte) error {
 // holds a lock, so a peer can tell whether the announced round can still
 // produce that block; zero means unlocked.
 func (e *Engine) emitRoundChange() error {
+	if e.cfg.DisableRoundChange {
+		return nil
+	}
 	if err := e.CheckMembership(); err != nil {
 		return err
 	}
@@ -1153,6 +1156,9 @@ func (e *Engine) onRoundChange(v *Vote) error {
 // tally, whether it names the current round, a buffered one, or one far ahead.
 func (e *Engine) onVote(v *Vote) error {
 	if v.Type == MsgRoundChange {
+		if e.cfg.DisableRoundChange {
+			return nil
+		}
 		return e.onRoundChange(v)
 	}
 	if v.Height != e.height {

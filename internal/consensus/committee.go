@@ -33,6 +33,13 @@ var (
 // Config is the consensus parameters a validator needs. It is derived from the
 // genesis of the chain it is validating.
 type Config struct {
+	// DisableRoundChange turns Stage B OFF: this engine neither announces the
+	// round it enters nor follows a peer's announcement. It exists so the split
+	// scenario can carry its own CONTROL - the same cut, healed at the same
+	// moment, with round change disabled - and fail when the heal happens
+	// anyway. Production never sets it.
+	DisableRoundChange bool
+
 	Committee []genesis.Validator
 
 	// CommitteeFor, when non-nil, is the PER-HEIGHT committee source: the
