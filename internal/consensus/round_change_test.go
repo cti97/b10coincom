@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/cti97/b10coincom/internal/chain"
+	"github.com/cti97/b10coincom/internal/crypto"
 	"github.com/cti97/b10coincom/internal/genesis"
 )
 
@@ -80,5 +81,106 @@ func TestATimedOutSeatAnnouncesTheRoundItHasEntered(t *testing.T) {
 	}
 	if got := d.Round(); got != 1 {
 		t.Fatalf("the seat is at round %d after its timeout, want 1", got)
+	}
+}
+
+// Step 4, in miniature: the 04/12 shape is a seat that is BEHIND, and the
+// evidence it used to get was a prevote at a round it had not reached. A
+// prevote is tally evidence, not a round instruction, so the seat stayed put -
+// that is why the split needed a watchdog restart. An announcement moves it.
+func TestAAnnouncementMovesABehindSeatAndAPrevoteDoesNot(t *testing.T) {
+	g := genesis.Devnet()
+	g.Validators = []genesis.Validator{testValidator(0, 1), testValidator(1, 1), testValidator(2, 1)}
+	g.Params.CommitteeSize = 3
+	cfg := Config{Committee: g.Validators, TimeoutBase: roundBase, TimeoutStep: roundStep, PowerCapNum: 1, PowerCapDen: 3}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	parent := [32]byte{9}
+	const h = uint64(1)
+	ahead := newTestEngine(t, cfg, 0, h, parent)
+	behind := newTestEngine(t, cfg, 1, h, parent)
+
+	// The ahead seat walks up the ladder the way a live seat does.
+	for ahead.Round() < 5 {
+		if err := ahead.OnTimeout(TimeoutEvent{Height: h, Round: ahead.Round()}); err != nil {
+			t.Fatal(err)
+		}
+		ahead.Drain()
+	}
+	if got := ahead.Round(); got != 5 {
+		t.Fatalf("the leader is at round %d, want 5", got)
+	}
+
+	ann := &Vote{Type: MsgRoundChange, Height: h, Round: 5, Validator: ahead.pub}
+	ah := ann.SigningHash()
+	ann.Sig = crypto.Sign(ahead.priv, ah[:])
+	if err := behind.OnMessage(EncodeVote(ann)); err != nil {
+		t.Fatalf("a valid announcement was refused: %v", err)
+	}
+	if got := behind.Round(); got != 5 {
+		t.Fatalf("the behind seat stayed at round %d after a valid announcement for round 5", got)
+	}
+
+	// Control: the same seat, one round behind, sees only a PREVOTE at round 5.
+	// That is what the pre-Stage-B code had, and it must not move the round.
+	behind2 := newTestEngine(t, cfg, 2, h, parent)
+	pv := &Vote{Type: MsgPrevote, Height: h, Round: 5, Validator: ahead.pub}
+	ph := pv.SigningHash()
+	pv.Sig = crypto.Sign(ahead.priv, ph[:])
+	if err := behind2.OnMessage(EncodeVote(pv)); err != nil {
+		t.Fatalf("a valid prevote was refused: %v", err)
+	}
+	if got := behind2.Round(); got != 0 {
+		t.Fatalf("a prevote at round 5 moved a seat at round 0 to %d: tally evidence is not a round instruction", got)
+	}
+}
+
+// The claim Stage B exists to make, in the smallest honest form: three seats
+// split across rounds 0, 3 and 7 converge on the HIGHEST announced round, and
+// they do it from one announcement each - not by walking the ladder until the
+// numbers coincide. This is the 04/12 shape: nothing locked, every seat alive,
+// rounds diverged.
+func TestASplitHealsOnTheHighestAnnouncementInOneExchange(t *testing.T) {
+	g := genesis.Devnet()
+	vals := []genesis.Validator{testValidator(0, 1), testValidator(1, 1), testValidator(2, 1)}
+	g.Validators = vals
+	g.Params.CommitteeSize = 3
+	cfg := Config{Committee: vals, TimeoutBase: roundBase, TimeoutStep: roundStep, PowerCapNum: 1, PowerCapDen: 3}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	parent := [32]byte{7}
+	const h = uint64(1)
+	engines := []*Engine{
+		newTestEngine(t, cfg, 0, h, parent),
+		newTestEngine(t, cfg, 1, h, parent),
+		newTestEngine(t, cfg, 2, h, parent),
+	}
+	// The highest seat's LAST announcement is the one a peer needs: it names
+	// the round the seat is in now.
+	var last *Vote
+	for i, target := range []uint32{0, 3, 7} {
+		for engines[i].Round() < target {
+			if err := engines[i].OnTimeout(TimeoutEvent{Height: h, Round: engines[i].Round()}); err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range engines[i].Drain() {
+				if v, err := DecodeVote(o.Data); err == nil && v.Type == MsgRoundChange && i == 2 {
+					last = v
+				}
+			}
+		}
+	}
+	if last == nil || last.Round != 7 {
+		t.Fatalf("the highest seat announced %+v, want a round-change for round 7", last)
+	}
+	for _, e := range engines[:2] {
+		if err := e.OnMessage(EncodeVote(last)); err != nil {
+			t.Fatalf("a valid announcement was refused: %v", err)
+		}
+		if e.Round() != 7 {
+			t.Fatalf("a seat that heard round 7 is at round %d", e.Round())
+		}
 	}
 }
