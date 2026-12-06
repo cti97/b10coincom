@@ -42,7 +42,19 @@ This is exactly what the drill does, and the ordering is not cosmetic: taking th
   - the negative twin: the same wipe **without** a checkpoint asks for heights 1..64, is refused, and stays at height 0 — so the recovery is the checkpoint, not some path that would have worked anyway.
 - The drill also pins `checkpoint.Height == chain.Base()` on the seat it copies from, so a promoted checkpoint that lags its base fails loudly instead of surfacing 30 s later as a timeout.
 
+## Fixed since
+
+- **The stuck node now diagnoses its own dead end** (PR #69). `maybeCatchUp` latches one line on the requester when a taller peer exists and the pull gained nothing, naming the height, the node's base and the only action that works; `PullRefusedByPrune()` exposes the latch, and the drill's control asserts on it.
+- **Checkpoints are served over the node's RPC** (this PR). `GET /checkpoint` returns the horizon checkpoint (or `?at=H` while this node still holds that certificate); `GET /checkpoint` on a node with no pruned history answers 404 with the reason. The bytes are identical to `b10coin checkpoint export --out`, so `--checkpoint` verifies them the same way. A joining seat now does
+
+  ```
+  curl -fsS http://seat0:8645/checkpoint -o checkpoint.json
+  b10coin node --dir ~/b10coin-node --checkpoint checkpoint.json …
+  ```
+
+  instead of an operator copying a file out of another node's data directory. (The RPC binds loopback unless `--http` says otherwise; on a LAN the operator points at the seat's address.)
+
 ## Still open
 
-- **The restored node does not diagnose its own dead end.** The refusal is logged by the peer; the node that cannot sync says nothing. One latched line on the requester ("this node's base is below a peer's horizon; restore from a checkpoint at or above H") would turn a silent stall into a diagnosis. Next task in Stage A.
-- **Checkpoint distribution is manual.** Nothing serves a checkpoint to a joining node over the network; an operator copies a file. A signed checkpoint endpoint (or a checkpoint included in the site's snapshot) is the natural follow-up, and it is what makes the "20 M-block chain, new seat in N minutes" claim operational rather than theoretical.
+- **Checkpoint freshness is still the operator's judgement.** The endpoint serves what the node holds; nothing tells the operator that the file is older than a peer's horizon, and the *stale* file itself is indistinguishable from a fresh one until a restore stalls. A height/age header on the response, or a `--checkpoint-max-age` check at import, would make "is this file still usable" checkable before the stop.
+- **No checkpoint in the published snapshot.** The site's frozen snapshot is a separate path; including a checkpoint there is what would let an outside reader bootstrap, not just a peer on the LAN.
