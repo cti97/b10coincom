@@ -259,4 +259,10 @@ func TestAWipedSeatWithoutACheckpointCannotCatchUp(t *testing.T) {
 	if h := bare.Height(); h != 0 {
 		t.Fatalf("bare seat height = %d, want 0", h)
 	}
+	// And the stuck node must SAY SO. Before this, the only line about the
+	// dead end was printed by the peer that refused; the node an operator is
+	// looking at stayed silent while it failed to vote.
+	if !bare.PullRefusedByPrune() {
+		t.Fatalf("the bare seat never diagnosed its own dead end: its log says nothing about sitting below a peer's pruning horizon")
+	}
 }
