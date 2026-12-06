@@ -976,6 +976,21 @@ func (v *Validator) Connect(addrs ...string) error {
 	return nil
 }
 
+// DropLink cuts this seat's link to addr and stops the maintainer redialling
+// it. It is the scenario seam the 04/12 shape needs: RemovePeer closes the
+// socket the transport holds and ends its dial loop, so the link stays down
+// until HealLink. It cuts ONE direction - the peer still holds its own socket -
+// which is exactly the asymmetric drop the incident had (frames kept arriving
+// at the seat that could not be heard).
+func (v *Validator) DropLink(addr string) error {
+	v.ttp.RemovePeer(addr)
+	return nil
+}
+
+// HealLink restores a dropped link: the address is registered again and the
+// maintainer redials with its usual backoff.
+func (v *Validator) HealLink(addr string) error { return v.ttp.AddPeer(addr) }
+
 // ConnectRelay registers relay addresses: the same permanent maintainer and
 // backoff as Connect, but through the transport's RELAY dial mode - the
 // connection announces NO identity at all (a relay link reads none: the link
