@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cti97/b10coincom/internal/chain"
+	"github.com/cti97/b10coincom/internal/consensus"
 	"github.com/cti97/b10coincom/internal/mempool"
 	"github.com/cti97/b10coincom/internal/types"
 )
@@ -431,6 +432,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", s.handleStatus)
 	mux.HandleFunc("/block/", s.handleBlock)
+	mux.HandleFunc("/checkpoint", s.handleCheckpoint)
 	mux.HandleFunc("/account/", s.handleAccount)
 	mux.HandleFunc("/history", s.handleHistory)
 	// The pages (M6 Tasks 2 and 3) are HANDLERS on this same server: they add
@@ -544,6 +546,56 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	out.UnbondingTotal = len(recs)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleCheckpoint serves the horizon checkpoint over the network: the one
+// file a wiped seat needs, fetched from a live node instead of copied out of
+// another node's data directory (docs/bug-2026-12-06-checkpoint-staleness.md,
+// "distributed by hand").
+//
+// Without ?at= the node serves its own base - the height its retained history
+// starts above, which is the freshest checkpoint it holds a quorum certificate
+// for. ?at=H asks for another height, answerable only while this node still
+// holds that certificate.
+//
+// The response is the same bytes `b10coin checkpoint export` writes, so a node
+// started with `--checkpoint <file>` verifies it identically: the votes are the
+// trust anchor, the chain and genesis ids are the sanity binding.
+func (s *Server) handleCheckpoint(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, errorResponse{"method not allowed"})
+		return
+	}
+	if !s.scanLimiter.allow(sourceHost(r.RemoteAddr)) {
+		writeJSON(w, http.StatusTooManyRequests, errorResponse{"too many scans from this source"})
+		return
+	}
+	at := s.chain.Base()
+	if q := r.URL.Query().Get("at"); q != "" {
+		v, err := strconv.ParseUint(q, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, errorResponse{"at must be a height"})
+			return
+		}
+		at = v
+	}
+	if at == 0 {
+		writeJSON(w, http.StatusNotFound, errorResponse{"this node has no pruned history, so no horizon checkpoint; pass ?at=<height>"})
+		return
+	}
+	cp, err := consensus.ExportCheckpoint(s.chain, at)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, errorResponse{err.Error()})
+		return
+	}
+	body, err := consensus.EncodeCheckpoint(cp)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(body)
 }
 
 func (s *Server) handleBlock(w http.ResponseWriter, r *http.Request) {
