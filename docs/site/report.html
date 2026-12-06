@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>b10coin — the run to 21,000,000</title>
+<meta name="description" content="How a three-seat testnet reached the halving: 21.9 days, 21,000,230 blocks, and a quarter of the run lost to stalls.">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0a0c0f">
+<style>
+  :root{--bg:#0a0c0f;--panel:#11151a;--line:#1e252d;--ink:#e9eff5;
+    --muted:#8b98a5;--dim:#5b6875;--accent:#7cc4ff;--ok:#3ddc97;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:
+      radial-gradient(1100px 520px at 78% -8%, #16222e 0%, transparent 62%),
+      radial-gradient(800px 420px at 8% 4%, #131a22 0%, transparent 58%),
+      var(--bg);color:var(--ink);
+    font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+    -webkit-font-smoothing:antialiased}
+  .wrap{max-width:860px;margin:0 auto;padding:0 24px 96px}
+  nav{display:flex;justify-content:space-between;align-items:center;padding:22px 0;font-size:14px;
+    border-bottom:1px solid var(--line)}
+  nav .brand{font-weight:650;display:inline-flex;align-items:center;gap:9px;color:var(--ink);text-decoration:none}
+  nav .brand b{color:var(--accent)}
+  nav a{color:var(--muted);text-decoration:none;margin-left:22px}
+  nav a:hover{color:var(--ink)}
+  article{padding-top:40px}
+  h1{font-size:clamp(30px,4.6vw,44px);line-height:1.1;letter-spacing:-1.4px;margin:0 0 8px;font-weight:680}
+  h2{font-size:24px;letter-spacing:-.6px;margin:44px 0 10px;padding-top:18px;border-top:1px solid var(--line)}
+  h3{font-size:18px;letter-spacing:-.2px;margin:28px 0 8px;color:#cfdae4}
+  h4{font-size:15px;margin:22px 0 6px;color:var(--muted)}
+  p{color:#c2ccd6;margin:12px 0}
+  a{color:var(--accent)}
+  strong{color:var(--ink)}
+  code{font:13.5px var(--mono);background:#0d1116;border:1px solid var(--line);
+    padding:1px 5px;border-radius:5px;color:#cfe6ff}
+  pre{background:#0d1116;border:1px solid var(--line);border-radius:10px;padding:14px 16px;
+    overflow:auto;margin:16px 0}
+  pre code{background:none;border:0;padding:0;font-size:13px;line-height:1.55;color:#cfe6ff}
+  hr{border:0;border-top:1px solid var(--line);margin:34px 0}
+  ul,ol{color:#c2ccd6;padding-left:22px}
+  li{margin:6px 0}
+  blockquote{margin:16px 0;padding:2px 16px;border-left:2px solid var(--accent);color:var(--muted)}
+  .tw{overflow-x:auto;margin:18px 0;border:1px solid var(--line);border-radius:12px}
+  table{border-collapse:collapse;width:100%;font-size:14.5px}
+  th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font:600 10.5px/1.3 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);
+    background:#0e1217;white-space:nowrap}
+  tbody tr:last-child td{border-bottom:0}
+  td{color:#c2ccd6}
+  footer{margin-top:56px;padding-top:20px;border-top:1px solid var(--line);color:var(--dim);font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <a class="brand" href="/">b10<b>coin</b></a>
+  <span><a href="/">home</a><a href="/live/">live chain</a><a href="/report.html">report</a></span>
+</nav>
+<article>
+<h1>The run to 21,000,000: what the three-seat testnet did, what it broke on, and what comes next</h1>
+<div class="tw"><table>
+<tbody>
+<tr><td><strong>Chain</strong></td><td><code>b10coin-simnet-3</code> — fixture committee (keys public by construction), three seats, one relay</td></tr>
+<tr><td><strong>Hosts</strong></td><td>seat 0 and seat 1 on Raspberry Pis (separate home networks), seat 2 on macOS (separate network), relay at <code>93.115.53.244:7001</code></td></tr>
+<tr><td><strong>Ran</strong></td><td>2026-11-14 16:56 EET → 2026-12-06 13:49:52 EET</td></tr>
+<tr><td><strong>Elapsed</strong></td><td><strong>21.87 days (524.9 h)</strong></td></tr>
+<tr><td><strong>Blocks</strong></td><td><strong>21,000,230</strong> — the halving height reached, then the seat was stopped</td></tr>
+<tr><td><strong>Average</strong></td><td><strong>11.1 blocks/s</strong> (healthy rate was 15–16)</td></tr>
+<tr><td><strong>Software</strong></td><td>12 releases, v0.1.0 → v0.1.11; 492 commits</td></tr>
+<tr><td><strong>Quorum</strong></td><td>3 of 3 — every seat was required for every block</td></tr>
+</tbody></table></div>
+<hr>
+<h2>1. How long it actually ran, and how much of that it was working</h2>
+<p>At the 15–16 blocks/s the network sustained whenever nothing was wrong, 21 million blocks is <strong>15–16 days of work</strong>. It took <strong>21.9</strong>. Roughly <strong>6 days — a quarter of the run</strong> — went to stalls, sleeps, restarts and two long outages.</p>
+<p>That ratio is the headline finding, and it is not a chain failure: it is the measured cost of a 3-of-3 quorum operated by three machines, one of which was somebody's laptop.</p>
+<div class="tw"><table>
+<thead><tr><th>phase</th><th>dates</th><th>what happened</th><th>evidence</th></tr></thead>
+<tbody>
+<tr><td>launch</td><td>11/14 16:56 → 11/16 ~16:56</td><td>v0.1.1, first multi-host finalisation; ~15 blocks/s</td><td>testrun-2026-11-14; height 2,483 at 17:00</td></tr>
+<tr><td>first deadlock</td><td>11/16 ~16:56</td><td>chain froze at height <strong>5,797</strong>; transport/dispatch deadlock (nested mutex, leaked reader); three nodes agreed on one head throughout</td><td>postmortem-2026-11-16</td></tr>
+<tr><td>recovery era</td><td>11/16 → 11/27</td><td>v0.1.7 (round timeout), v0.1.8 (dispatch deadlock), v0.1.9 (majority jump), v0.1.10 (wallet page), v0.1.11 (lock proof)</td><td>release list</td></tr>
+<tr><td>stall cascade</td><td>11/27 → 12/01</td><td><strong>119 stall events</strong> logged by the watchdog, <strong>68 restart decisions</strong>, 12–33 short stalls a day; the Mac asleep for most of it</td><td>stall-watchdog.log</td></tr>
+<tr><td>audit</td><td>11/30</td><td>F-1…F-6 named; every long stall traced to an <strong>absent seat</strong> (a sleeping Mac), not a split committee</td><td>audit-2026-11-30</td></tr>
+<tr><td>duplicate seat</td><td>12/04 13:00</td><td>two Macs running seat 2; <code>conns=4</code> on a 3-seat network; this node 1.1 M blocks behind, and the public page was being written by the <em>other</em> Mac</td><td>postmortem-2026-12-04</td></tr>
+<tr><td>clean sync</td><td>12/04 18:49 → 21:59</td><td>1,099,339 blocks at <strong>101 blocks/s</strong>, zero sleeps, zero restarts — the first clean run this setup produced</td><td>same</td></tr>
+<tr><td>round split at the tip</td><td>12/04 21:59</td><td>all seats level, quorum reachable, <strong>3 h 20 m</strong> with nothing committing; closed in 3 minutes by a <code>rounds.log</code> reset</td><td>same</td></tr>
+<tr><td>final stretch</td><td>12/05 → 12/06</td><td>1.8 M blocks in 16 h at ~16 blocks/s — the longest clean stretch of the run</td><td>chain.json history</td></tr>
+<tr><td>halving</td><td>12/06 13:49:52</td><td>height <strong>21,000,230</strong>; seat stopped on request; page frozen</td><td>STOPPED-AT-21000000</td></tr>
+</tbody></table></div>
+<hr>
+<h2>2. What the network revealed</h2>
+<h3>2.1 Liveness: three distinct ways to stop, all now named</h3>
+<ul>
+<li><strong>F-1 — an absent seat.</strong> The dominant cause. A Mac that slept (426 Sleep/DarkWake events in two days; <code>sleep 1</code>, <code>powernap 1</code> on AC; <code>caffeinate -s</code> asserting <code>PreventSystemSleep</code> while macOS entered DarkWake anyway) cannot vote, and 3-of-3 means the other two cannot commit either. Symptom: 5.4 blocks/min against ~960 expected, plus 5,000-block bursts every 1–2.5 h as the machine woke.</li>
+<li><strong>F-2 — a round split.</strong> Reproduced and quantified in the audit: one seat commits <em>h</em> alone, the other two come back one round behind and sit there, because with quorum = whole committee the jump evidence is one seat out of three and each stride lands on the leader's last <em>left</em> round. Cost: 10–25 s at leader rounds to 30, 87–150 s at rounds 116–171, worst case 226 s; 12–33 a day. On 12/04 it cost <strong>3 h 20 m</strong> because the shape reached the tip with nobody proposing a block anyone would accept.</li>
+<li><strong>F-3 — the lock wedge (latent, high).</strong> A restarted seat could not re-propose the block it was locked on, because <code>locks.log</code> holds the promise but not the block or the polka behind it. A watchdog restart could therefore convert a stall into a permanent halt. Fixed by keeping the evidence <strong>beside</strong> the promise (<code>lockproof.log</code>: block bytes + justification + valid round, CRC, exact-length rule, atomic write) — and by writing it once per (height, block), not once per relock.</li>
+</ul>
+<h3>2.2 Operations: the failures that were not the code's</h3>
+<ul>
+<li><strong>Duplicate seat.</strong> Two machines ran seat 2 for hours. The relay showed <code>conns=4</code> on a three-seat network; the public page was fresher than this node's own head, because another Mac was publishing it. Every local measurement described a machine that was not the committee. Nothing in the system prevented it — the fix is a rule, plus the <code>over_committee</code> field now in <code>relay.json</code>.</li>
+<li><strong>A watchdog that restarted healthy seats.</strong> 68 restart decisions in five days, and its own parser read the <em>last</em> <code>"height"</code> in <code>/status</code> — which, after v0.1.11 added per-peer heights, was a <strong>peer's</strong> height (16,648,536 reported as this node's 16,648,540). The committee-aware rule (behind → 15 min, alone → 30, level → 30, level-with-no-lock → 10) replaced "restart anything that has not moved lately".</li>
+<li><strong>The page depended on one laptop.</strong> <code>push-status.sh</code> SSHed into the VPS from the Mac. When that machine slept, the site aged; when the duplicate Mac existed, the site was being written by a node nobody was looking at. Publishing now goes seat → relay (<code>POST /publish</code>, HMAC over the body, monotonic height guard), so the page depends on whichever seat is alive.</li>
+</ul>
+<h3>2.3 Diagnosability: the run's most expensive lesson</h3>
+<ul>
+<li><code>/status</code> had no consensus block until v0.1.11. Every stall therefore arrived as "no block for N rounds" with no round, no step, no lock, no proposer, and no per-peer heights — the exact facts that distinguish an absent seat from a round split from a wedged lock.</li>
+<li>The audit's §5 asked for <strong>all three seats' state within the same second</strong> at the next stall. That single change (plus <code>SIGUSR1</code> goroutine dumps) is what turned the 12/04 incident from a three-day mystery into a one-line diagnosis.</li>
+<li>The same lesson then bit the test suite: a CI failure that printed <code>heights [4 4 4 4 4]</code> and nothing else. PR #64 makes the fixture print height, round, step, reachable power, peer count, refused count and lock per seat on the failure path.</li>
+</ul>
+<h3>2.4 Safety and integrity</h3>
+<ul>
+<li><code>locks.log</code> — the double-vote record — was <strong>never</strong> rewritten by any recovery, restart, watchdog or <code>rounds.log</code> reset in 21.9 days. Every recovery moved only <code>rounds.log</code>.</li>
+<li>The relay gate never let an unauthenticated connection in (<code>unauthorized=264</code>, all refused), and the publish endpoint now authenticates the <em>body</em> with HMAC so the token never travels through a proxy whose origin leg may be plain HTTP.</li>
+<li>The chain is a <strong>fixture</strong>: the committee's keys are derived from a public seed. It proves the machinery, not the economics — there is no attacker model, no slashing and no cost to equivocation.</li>
+</ul>
+<h3>2.5 Scale: the number this run produced that changes the plan</h3>
+<ul>
+<li>Retention is 1.3 M blocks; at 11 blocks/s that is <strong>32.5 hours of history</strong>. A seat that is down for two days can no longer be served by its peers' retained blocks — it must re-sync from genesis, which at 21 M blocks is <strong>14.7 GB</strong> and hours of replay.</li>
+<li>The store costs <strong>~700 bytes/block</strong> (867 MB for the 1.3 M retained) and grows ~600 MB/day at the observed rate.</li>
+<li>Conclusion: <strong>checkpoints and bounded history are no longer an optimisation; they are the precondition for every other experiment.</strong> M7/M8 were planned as "bounded history" and "rotation checkpoints"; this run makes them the next release, not a later one.</li>
+</ul>
+<hr>
+<h2>3. What is still open</h2>
+<div class="tw"><table>
+<thead><tr><th>item</th><th>why it matters now</th></tr></thead>
+<tbody>
+<tr><td><strong>F-2 round split</strong></td><td>The only liveness fault with no protocol-level fix. The watchdog's 10-minute rule is a workaround; a split at the tip cost 3 h 20 m on 12/04.</td></tr>
+<tr><td><strong>Halving at 21,000,000</strong></td><td>The chain stopped 230 blocks after the boundary. The first halved-block reward (50 M → 25 M sparks) has <strong>not been verified on a live block</strong>. This is the first thing to check on restart.</td></tr>
+<tr><td><strong>M7/M8 (checkpoints, bounded history)</strong></td><td>Without them a 21 M-block chain cannot be restarted, joined or repaired.</td></tr>
+<tr><td><strong>Real keys + slashing</strong></td><td>Fixture keys are public; the duplicate-seat incident is the operational rehearsal for the safety problem real keys create.</td></tr>
+<tr><td><strong>CI flake #66</strong></td><td>RT-3 stalled 30 s once in ~30 runs; not reproducible locally in 28 attempts; now self-diagnosing.</td></tr>
+<tr><td><strong>Monitoring semantics</strong></td><td>The page shows a rising age, not "the chain is halted". Those are different facts and the page should say which one it is.</td></tr>
+</tbody></table></div>
+<hr>
+<h2>4. The next stage</h2>
+<h3>Stage A — make the chain restorable (blocking; next release)</h3>
+<ol>
+<li><strong>Checkpoints</strong> (M8): a signed, verifiable head that a new seat can start from, with the trust-downgrade path already sketched (<code>--checkpoint-trust</code> + max age) explicitly refused by default.</li>
+<li><strong>Bounded history</strong> (M7): retention in <em>time</em>, not blocks, with pruning that keeps what a checkpoint needs and nothing else.</li>
+<li><strong>A restore drill as a test</strong>: "a fresh seat joins a 20 M-block chain and votes within N minutes", run in CI against a checkpointed fixture. This is the test that would have saved the 12/04 sync.</li>
+</ol>
+<h3>Stage B — eliminate F-2 at the protocol level</h3>
+<ol>
+<li><strong>Round-change messages</strong> (explicit <code>MsgRoundChange{round, prepared…}</code>): a seat that times out announces the round it wants; a seat seeing 2/3 moves there. The jump machinery exists but is blind by design (one seat's evidence is not a majority with quorum = committee). A first-class round-change makes a split heal in one timeout instead of a watchdog restart.</li>
+<li><strong>Re-test the 12/04 shape as a scenario</strong>: three seats, one dropped after its precommit, restore the link at round 30/100/400, assert convergence within a bounded number of timeouts.</li>
+</ol>
+<h3>Stage C — the economics and the attacker</h3>
+<ol>
+<li><strong>Real keys</strong> (<code>--genesis</code> + <code>--key</code>) on the Pis, a key ceremony, and <strong>double-sign protection</strong> (a seat that sees its own key already voted at a height refuses to start — the duplicate-seat incident, formalised).</li>
+<li><strong>Slashing</strong> for equivocation, and a test that a duplicated seat is <em>detected</em> before it is punished.</li>
+<li><strong>Verify the halving</strong>: reward halved, issuance schedule matches, total supply cap 21,000,000 b10 still holds.</li>
+</ol>
+<h3>Stage D — the product surface</h3>
+<ol>
+<li><strong>Wallet/extension against a real keyring</strong> (plan-2026-11-28-wallet): the page exists and the signer exists; what is missing is a chain that stays up long enough to use them.</li>
+<li><strong>Faucet + transfers at scale</strong>, with the fee market exercised under halved rewards.</li>
+</ol>
+<h3>Stage E — operations as code</h3>
+<ol>
+<li><strong>Seat lifecycle in one command</strong> (<code>b10coin seat up|down|status</code>), so "stop the nodes" is not a paragraph of <code>launchctl</code>/<code>systemctl</code> ordering.</li>
+<li><strong>Alerting with meaning</strong>: relay <code>conns</code> vs committee (done), chain height vs wall clock (halted vs stale), round climbing with no lock (F-2 in progress), duplicate-seat detection.</li>
+<li><strong>Signed releases</strong> (<code>B10COIN_RELEASE_SIGN_KEY</code>), which every release so far has shipped without.</li>
+</ol>
+<h3>Stage F — research questions worth a paper-sized effort</h3>
+<ol>
+<li><strong>Liveness under churn</strong>: what fraction of seats may be absent, for how long, with quorum = whole committee? The run gives real data (26–31 % of wall time lost) to calibrate a bound.</li>
+<li><strong>Checkpoint trust</strong>: what does a new seat actually need to believe, and for how long, to be safe? The <code>--checkpoint-trust</code> path is the honest admission that this is unsolved.</li>
+<li><strong>Fixture vs real committee at scale</strong>: 3 seats is a smoke test; 10 seats with independent operators is where the transport and the round ladder get interesting.</li>
+</ol>
+<hr>
+<h2>5. One-paragraph summary</h2>
+<p>A three-seat, 3-of-3 testnet ran 21.9 days on two Raspberry Pis and a Mac, produced 21,000,230 blocks at an average of 11.1 blocks/s, and reached the halving — but only by spending roughly a quarter of its wall time not producing blocks. It found three liveness failures (an absent seat, a round split, a latent lock wedge), two operational failures (a duplicate seat and a watchdog that trusted a number it had misparsed), and one diagnosability failure that made all of them guesswork for days. It also produced the number that decides the next stage: a 21 M-block chain cannot be restarted, joined or repaired by a peer set that retains 32 hours of history. Checkpoints, real keys, slashing, and round-change messages are the next four releases — in that order.</p>
+<hr>
+<h2>Appendix — where the numbers come from</h2>
+<div class="tw"><table>
+<thead><tr><th>number</th><th>source</th></tr></thead>
+<tbody>
+<tr><td>start 2026-11-14 16:56 EET</td><td>v0.1.1 published 14:56Z "first usable deployment"; first multi-host finalisation at height 2,483 by 17:00 (<code>docs/testrun-2026-11-14-three-host-live.md</code>)</td></tr>
+<tr><td>end 2026-12-06 13:49:52 EET</td><td>last block written; <code>chain.json</code> mtime on the VPS</td></tr>
+<tr><td>21,000,230</td><td>last published height</td></tr>
+<tr><td>11.1 blocks/s</td><td>21,000,230 ÷ 1,889,632 s</td></tr>
+<tr><td>15–16 blocks/s healthy</td><td>11/14 run (~15), 12/02 measurement (~14.8), 12/05–06 (~16)</td></tr>
+<tr><td>119 stalls / 68 restarts</td><td><code>~/b10coin-node/stall-watchdog.log</code>, 2026-11-27 → 12-01</td></tr>
+<tr><td>426 sleep events</td><td><code>pmset -g log</code>, two days, postmortem-2026-12-04 §4</td></tr>
+<tr><td>32.5 h retention</td><td>1.3 M blocks ÷ 11.1 blocks/s</td></tr>
+<tr><td>14.7 GB full chain</td><td>867 MB retained ÷ 1.3 M blocks × 21 M</td></tr>
+<tr><td>F-2 costs (10–226 s)</td><td><code>docs/audit-2026-11-30-live-stalls.md</code> §F-2</td></tr>
+</tbody></table></div>
+</article>
+<footer>b10coin — a testnet for small computers. This page is static; the chain it describes is
+stopped at height 21,000,230.</footer>
+</div>
+</body>
+</html>

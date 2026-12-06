@@ -13,6 +13,7 @@ the relay VPS at `93.115.53.244`).
 | `https://b10coin.com/live/` | live chain page (explorer) | `docs/site/live.html` → `…/html/live/index.html` |
 | `https://b10coin.com/live/chain.json` | chain snapshot (height, head, params, last 8 blocks) | pushed from this Mac every 15 s |
 | `https://b10coin.com/live/relay.json` | relay counters (conns, forwarded, drops by reason) | VPS cron, once a minute |
+| `https://b10coin.com/report.html` | the run report to the halving | `docs/site/report.html`, rendered from `docs/report-2026-12-06-testnet-to-21m.md` by `scripts/site/md2site.py` |
 | `https://bitgod.xyz/b10coin/` | the same two pages under an existing site | **symlink** to the same root — never a copy |
 
 The pages are static: no server-side code, no database, no secrets. All liveness
