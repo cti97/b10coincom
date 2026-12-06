@@ -56,8 +56,19 @@ type ConsensusPeer struct {
 }
 
 type statusResponse struct {
-	ChainID   string `json:"chain_id"`
-	Height    uint64 `json:"height"`
+	ChainID string `json:"chain_id"`
+	Height  uint64 `json:"height"`
+	// Base is the last height this node's history has pruned - or the
+	// checkpoint it resumed from, when that is newer (chain.Base is the
+	// checkpoint's height by definition). 0 means full history from genesis.
+	//
+	// It is here because the one restore that still dead-ends is a checkpoint
+	// OLDER than a peer's base (bug 2026-12-06): the blocks above it are gone
+	// from every seat that pruned past it, and until now the only way to see
+	// that was after the restore had stalled. Two /status reads make it
+	// checkable before the stop: if the file's height is below any peer's
+	// base, it is already unusable.
+	Base      uint64 `json:"base"`
 	HeadHash  string `json:"head_hash"`
 	StateRoot string `json:"state_root"`
 	Mempool   int    `json:"mempool"`
@@ -467,6 +478,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Consensus: consensus,
 		ChainID:   g.ChainID,
 		Height:    height,
+		Base:      s.chain.Base(),
 		HeadHash:  hex.EncodeToString(headID[:]),
 		StateRoot: hex.EncodeToString(stateRoot[:]),
 		Mempool:   s.mempool.Len(),
