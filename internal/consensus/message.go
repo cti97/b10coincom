@@ -24,6 +24,15 @@ const (
 	MsgProposal  MsgType = 1
 	MsgPrevote   MsgType = 2
 	MsgPrecommit MsgType = 3
+	// MsgRoundChange is a seat announcing the round it wants (Stage B). It
+	// rides the vote envelope instead of inventing a second one: the shape a
+	// receiver needs is (height, round, validator, signature), which is
+	// exactly Vote's, and SigningHash domain-separates by Type - so a prevote
+	// can never be replayed as a round change. BlockID carries the PREPARED
+	// block id when the announcer holds a lock (zero when unlocked); it is
+	// evidence for the receiver's judgement, not a vote for that block, which
+	// is why VoteSet never tallies this type.
+	MsgRoundChange MsgType = 4
 )
 
 var (
@@ -114,7 +123,7 @@ func DecodeVote(b []byte) (*Vote, error) {
 	}
 	v := &Vote{Type: MsgType(rawType)}
 	switch v.Type {
-	case MsgPrevote, MsgPrecommit:
+	case MsgPrevote, MsgPrecommit, MsgRoundChange:
 	default:
 		return nil, fmt.Errorf("%w: %d", ErrUnknownMsgType, rawType)
 	}
