@@ -519,10 +519,28 @@ func (e *Engine) OnTimeout(ev TimeoutEvent) error {
 	// capped a bounded stride ahead of the current round (see jumpTarget):
 	// the evidence can never name a round the engine chases to its own
 	// ejection. Without evidence the ladder escalates by one, as before.
-	if target := e.jumpTarget(); target > e.round {
-		return e.enterRound(target)
+	target := e.round + 1
+	if t := e.jumpTarget(); t > e.round {
+		target = t
 	}
-	return e.enterRound(e.round + 1)
+	if err := e.enterRound(target); err != nil {
+		return err
+	}
+	// Announce the round this seat has entered (Stage B). A peer that is
+	// behind follows it within its own stride, which is how a split heals in
+	// one timeout instead of when the ladders happen to coincide. Emitted
+	// AFTER entry, so the announced round is the one this seat is in and the
+	// PreparedID is this seat's lock, not the round it just left.
+	//
+	// An UNSEATED engine announces nothing: it holds no seat, so a peer would
+	// have to reject the signature-less claim anyway, and the inert contract
+	// (audit C-11) is that it emits nothing on this path. The membership error
+	// is the same one emitVote returns; here it is swallowed because the
+	// engine has legitimately entered the round and owes the caller nothing.
+	if err := e.emitRoundChange(); err != nil && !errors.Is(err, ErrNotValidator) {
+		return err
+	}
+	return nil
 }
 
 // jumpTarget reports the round the engine should enter on a timeout when its
@@ -902,6 +920,26 @@ func (e *Engine) emitVote(typ MsgType, id [32]byte) error {
 	if err := e.OnMessage(data); err != nil {
 		return fmt.Errorf("consensus: the engine's own vote was refused by its own tally: %w", err)
 	}
+	return nil
+}
+
+// emitRoundChange announces the round this engine is in to every peer (Stage
+// B). It is NOT fed back into the local tally the way emitVote is: the engine
+// is already in the round it announces, and its own announcement is meant for
+// peers that are behind. BlockID carries the prepared block when this seat
+// holds a lock, so a peer can tell whether the announced round can still
+// produce that block; zero means unlocked.
+func (e *Engine) emitRoundChange() error {
+	if err := e.CheckMembership(); err != nil {
+		return err
+	}
+	v := &Vote{Type: MsgRoundChange, Height: e.height, Round: e.round, Validator: e.pub}
+	if e.lk.lockedRound >= 0 {
+		v.BlockID = e.lk.lockedBlock
+	}
+	h := v.SigningHash()
+	v.Sig = crypto.Sign(e.priv, h[:])
+	e.emit(EncodeVote(v))
 	return nil
 }
 

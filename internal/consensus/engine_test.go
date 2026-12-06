@@ -356,7 +356,7 @@ func TestThreeTimeoutsAdvanceTheRoundOneNilPrevoteEach(t *testing.T) {
 		}
 		// The driver's shape: fire the timer for the round the engine is in.
 		e.OnTimeout(TimeoutEvent{Height: e.Height(), Round: e.Round()})
-		outs := e.Drain()
+		outs := nonAnnouncements(e.Drain())
 		if len(outs) != 1 {
 			t.Fatalf("round %d: the timeout must emit exactly the owed nil prevote, got %d message(s)",
 				ended, len(outs))
@@ -422,7 +422,7 @@ func TestTimeoutIntoTheNextRoundKeepsTheLock(t *testing.T) {
 		t.Fatalf("the timeout moved or dropped the lock: locked=%v id-match=%v round=%d",
 			e.Locked(), e.lk.blockID() == id, e.lk.round())
 	}
-	if left := e.Drain(); len(left) != 0 {
+	if left := nonAnnouncements(e.Drain()); len(left) != 0 {
 		t.Fatalf("a validator that already cast its vote must emit nothing on the round timeout, got %d message(s)", len(left))
 	}
 	if e.Step() != StepPropose {
@@ -1613,8 +1613,23 @@ func TestNilPrevotesDoNotLeaveTheRound(t *testing.T) {
 
 // solePrevote requires exactly one outbound message and returns it decoded as
 // a prevote.
+// nonAnnouncements drops Stage B's round-change frames: they are emitted on the
+// same timeout path as the owed prevote and are not what these assertions are
+// about.
+func nonAnnouncements(outs []Outbound) []Outbound {
+	kept := make([]Outbound, 0, len(outs))
+	for _, o := range outs {
+		if v, err := DecodeVote(o.Data); err == nil && v.Type == MsgRoundChange {
+			continue
+		}
+		kept = append(kept, o)
+	}
+	return kept
+}
+
 func solePrevote(t *testing.T, outs []Outbound) *Vote {
 	t.Helper()
+	outs = nonAnnouncements(outs)
 	if len(outs) != 1 {
 		t.Fatalf("the engine emitted %d message(s), want exactly one prevote", len(outs))
 	}
