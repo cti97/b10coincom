@@ -230,3 +230,30 @@ func TestATimeoutAddsNothingToTheFollowCounterAndAnAnnouncementAddsOne(t *testin
 		t.Fatalf("the seat is at round %d after following an announcement for 6", got)
 	}
 }
+
+// The stride bound at the magnitudes the report cares about. The table test
+// above pins the boundary at small rounds; the report's scenario speaks of
+// rounds 30, 100 and 400, and the bound must mean the same thing there. With
+// unsigned arithmetic the wrapped case is the one that could go wrong: a
+// backward announcement must not look "far ahead" because the subtraction
+// underflowed into a small number.
+func TestTheStrideBoundMeansTheSameThingAtRoundFourHundred(t *testing.T) {
+	cases := []struct {
+		local, announced uint32
+		want             uint32
+		ok               bool
+		why              string
+	}{
+		{300, 316, maxRoundEscalation + 300, true, "exactly the stride ahead: followed"},
+		{300, 317, 0, false, "one past the stride: inert, however many rounds the committee has run"},
+		{400, 384, 0, false, "16 behind: never backwards"},
+		{400, 0, 0, false, "a wrapped or reset announcement at round 400 is not 400 ahead"},
+		{30, 46, 46, true, "the smallest round the scenario names follows the same rule"},
+	}
+	for _, c := range cases {
+		got, ok := roundChangeTarget(c.local, c.announced)
+		if ok != c.ok || (ok && got != c.want) {
+			t.Errorf("roundChangeTarget(%d, %d) = (%d, %v), want (%d, %v): %s", c.local, c.announced, got, ok, c.want, c.ok, c.why)
+		}
+	}
+}

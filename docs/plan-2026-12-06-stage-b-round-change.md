@@ -108,3 +108,15 @@ The control is the same scenario with round-change disabled (`--no-round-change`
 
 - Quorum = whole committee. An absent seat still stops the chain; the F-2 watchdog restart remains the operational answer until a smaller quorum is designed with its safety argument.
 - The economics (Stage C) and the product surface (Stage D) are untouched.
+
+## Status
+
+| step | what | where |
+|---|---|---|
+| 1 | `MsgRoundChange = 4` on the `Vote` envelope, domain-separated by `Type` | #73 |
+| 2 | `roundChangeTarget` — strictly ahead, at most `maxRoundEscalation` (16) | #74 |
+| 3 | a timed-out seat announces the round it entered, carrying its lock | #75 |
+| 4 | the split heals end to end; the jump, counted by the engine | #78, #81 |
+| — | the finding: a clean cut cannot desynchronise seats | #80 |
+
+**Not proven: necessity.** A clean cut freezes the height for everyone, so every seat walks the same ladder and the rounds meet on their own; the fixture heals without Stage B. A control needs asymmetric lossy delivery, which the fixture does not produce yet. The report's Stage B status says this in the same words, so the two documents cannot drift apart.
