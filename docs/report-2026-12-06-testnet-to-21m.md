@@ -91,8 +91,10 @@ That ratio is the headline finding, and it is not a chain failure: it is the mea
 
 ### Stage B — eliminate F-2 at the protocol level
 
-4. **Round-change messages** (explicit `MsgRoundChange{round, prepared…}`): a seat that times out announces the round it wants; a seat seeing 2/3 moves there. The jump machinery exists but is blind by design (one seat's evidence is not a majority with quorum = committee). A first-class round-change makes a split heal in one timeout instead of a watchdog restart.
+4. **Round-change messages** (explicit `MsgRoundChange{round, prepared…}`): a seat that times out announces the round it has entered, and a seat behind it follows — **with no quorum gate.** The original sketch here said "a seat seeing 2/3 moves there", which cannot fire in the failing shape: with quorum = the whole committee, a split can never produce a quorum of announcements. Moving rounds is free (locks are untouched and nothing commits without a certificate), so the gate would be inert exactly where it was wanted. What stops one seat parking the committee at round 2³² is a **stride bound**: follow only announcements in `(local, local+16]`.
 5. **Re-test the 12/04 shape as a scenario**: three seats, one dropped after its precommit, restore the link at round 30/100/400, assert convergence within a bounded number of timeouts.
+
+**Status (2026-12-07).** Items 4 and 5 are implemented and merged as #73–#81. What is *proven*: the message on the wire and its domain separation; the bounded rule as a pure function, at rounds up to 400; a seat that times out announcing the round it entered; a behind seat following it — counted by the engine, not sampled over the wire; a split healing end to end. What is **not** proven: that round change is *necessary* for that heal. A clean cut freezes the height for everyone and the timeout is a function of `(height, round)`, so every seat walks the same ladder and the rounds meet on their own once the link returns — the fixture heals without Stage B. Demonstrating necessity needs the 04/12 shape itself: **asymmetric, lossy delivery**, which the fixture cannot yet produce. Until that seam exists, the report should not claim Stage B removes F-2, only that it removes the *lock-in* a split had.
 
 ### Stage C — the economics and the attacker
 
