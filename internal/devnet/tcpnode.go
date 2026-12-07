@@ -439,6 +439,15 @@ type Validator struct {
 	// transport reader goroutines.
 	framesIn atomic.Uint64
 
+	// lossEvery/lossSeen reproduce the 04/12 shape's ASYMMETRIC delivery: every
+	// Nth decodable VOTE frame a seat receives is dropped before dispatch. A
+	// clean cut cannot desynchronise seats (the timeout is a function of height
+	// and round, so everyone walks one ladder); loss can, because different
+	// seats miss different votes. Test-only: production never sets it.
+	lossEvery atomic.Uint32
+	lossSeen  atomic.Uint64
+	droppedIn atomic.Uint64
+
 	// closing gates the dispatch path: Close sets it (under mu, so a reader
 	// goroutine already inside a driver operation finishes first), and every
 	// route() afterwards refuses to touch the engine, the router or the
@@ -980,6 +989,21 @@ func (v *Validator) Connect(addrs ...string) error {
 	return nil
 }
 
+// SetVoteLoss drops every Nth decodable vote frame this seat receives, 0
+// disabling it. It is the lossy-delivery seam: unlike DropLink it does not cut
+// a link, so both sides stay alive and only some of what they say is lost -
+// which is the condition under which rounds actually diverge in the field.
+func (v *Validator) SetVoteLoss(everyN int) {
+	if everyN < 0 {
+		everyN = 0
+	}
+	v.lossEvery.Store(uint32(everyN))
+}
+
+// VotesDropped reports how many vote frames this seat discarded through
+// SetVoteLoss - the evidence a lossy run really was lossy.
+func (v *Validator) VotesDropped() uint64 { return v.droppedIn.Load() }
+
 // DropLink cuts this seat's link to addr and stops the maintainer redialling
 // it. It is the scenario seam the 04/12 shape needs: RemovePeer closes the
 // socket the transport holds and ends its dial loop, so the link stays down
@@ -1218,6 +1242,14 @@ func (v *Validator) UnknownDropped() uint64      { return v.rt.UnknownDropped() 
 func (v *Validator) route(m transport.Message) {
 	if v.closing.Load() {
 		return
+	}
+	if n := v.lossEvery.Load(); n > 0 {
+		if _, err := consensus.DecodeVote(m.Data); err == nil {
+			if v.lossSeen.Add(1)%uint64(n) == 0 {
+				v.droppedIn.Add(1)
+				return
+			}
+		}
 	}
 	if !v.rt.Route(m) {
 		return
