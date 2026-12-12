@@ -30,7 +30,7 @@
 #
 # Usage:
 #   scripts/deploy/scenario-m7-prune.sh                 # on the host, with the checkout
-#   scripts/deploy/scenario-m7-prune.sh --docker        # same scenario inside golang:1.27.4-bookworm
+#   scripts/deploy/scenario-m7-prune.sh --docker        # same scenario inside golang:1.27.5-bookworm
 #   B10COIN=/path/to/b10coin TARGET_HEIGHT=200 scripts/deploy/scenario-m7-prune.sh
 #
 set -euo pipefail
@@ -45,12 +45,12 @@ if [ "${1:-}" = "--docker" ] && [ "${M7_INNER:-}" = "" ]; then
         exit 2
     fi
     repo=$(cd "$(dirname "$0")/../.." && pwd)
-    echo "scenario-m7-prune: running inside golang:1.27.4-bookworm"
+    echo "scenario-m7-prune: running inside golang:1.27.5-bookworm"
     exec docker run --rm \
         -v "$repo":/src -w /src \
         -e M7_INNER=1 -e TARGET_HEIGHT="${TARGET_HEIGHT:-}" \
         -e GOFLAGS=-buildvcs=false \
-        golang:1.27.4-bookworm bash scripts/deploy/scenario-m7-prune.sh --inner
+        golang:1.27.5-bookworm bash scripts/deploy/scenario-m7-prune.sh --inner
 fi
 if [ "${M7_INNER:-}" = "1" ] && [ "${1:-}" = "--inner" ]; then
     shift
