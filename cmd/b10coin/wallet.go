@@ -25,7 +25,6 @@ package main
 
 import (
 	"bufio"
-	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -38,7 +37,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cti97/b10coincom/internal/crypto"
 	"github.com/cti97/b10coincom/internal/faucet"
 	"github.com/cti97/b10coincom/internal/genesis"
 	"github.com/cti97/b10coincom/internal/keystore"
@@ -89,15 +87,11 @@ func walletAddress(keyPath, addrFlag string) (types.Address, error) {
 	case keyPath != "" && addrFlag != "":
 		return zero, fmt.Errorf("give --key PATH or --address ADDR, not both: they name two different accounts and this verb reads one")
 	case keyPath != "":
-		priv, err := keystore.Load(keyPath)
+		key, err := keystore.LoadAny(keyPath)
 		if err != nil {
 			return zero, err
 		}
-		pub, ok := priv.Public().(ed25519.PublicKey)
-		if !ok {
-			return zero, fmt.Errorf("key file %s holds no Ed25519 public key", keyPath)
-		}
-		return types.AddressFromPub(pub), nil
+		return types.AddressFromPub(key.PublicKey), nil
 	case addrFlag != "":
 		addr, err := types.ParseAddress(addrFlag)
 		if err != nil {
@@ -369,8 +363,8 @@ func addTxConfirmationFlags(fs *flag.FlagSet) (yes, dryRun *bool) {
 // and checked to be the one this key signs as.
 type walletTarget struct {
 	base    string
-	priv    ed25519.PrivateKey
-	pub     ed25519.PublicKey
+	key     *keystore.Key
+	pub     []byte
 	addr    types.Address
 	status  stakingStatus
 	account stakingAccount
@@ -385,22 +379,22 @@ func connectWalletNode(nodeURL, keyPath string) (*walletTarget, error) {
 	if keyPath == "" {
 		return nil, fmt.Errorf("give --key PATH: a transaction is signed by a key file (b10coin keygen)")
 	}
-	priv, err := keystore.Load(keyPath)
+	key, err := keystore.LoadAny(keyPath)
 	if err != nil {
 		return nil, err
 	}
-	return connectWalletNodeWithKey(nodeURL, keyPath, priv)
+	return connectWalletNodeWithKey(nodeURL, keyPath, key)
 }
 
 // connectWalletNodeWithKey is connectWalletNode for a caller that has already
 // loaded the key (audit W-4): a verb that checks something about the key
 // before touching the network must sign with the key it checked, not with a
 // second read of the file.
-func connectWalletNodeWithKey(nodeURL, keyPath string, priv ed25519.PrivateKey) (*walletTarget, error) {
-	pub, ok := priv.Public().(ed25519.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("key file %s holds no Ed25519 public key", keyPath)
+func connectWalletNodeWithKey(nodeURL, keyPath string, key *keystore.Key) (*walletTarget, error) {
+	if key == nil || len(key.PublicKey) == 0 {
+		return nil, fmt.Errorf("key file %s holds no usable account key", keyPath)
 	}
+	pub := key.PublicKey
 	addr := types.AddressFromPub(pub)
 	base := strings.TrimRight(nodeURL, "/")
 
@@ -423,7 +417,7 @@ func connectWalletNodeWithKey(nodeURL, keyPath string, priv ed25519.PrivateKey) 
 	if err != nil || gotAddr != addr {
 		return nil, fmt.Errorf("the node reports account %q where this key signs as %s; refusing to sign for an account this key does not own", acc.Address, addr)
 	}
-	return &walletTarget{base: base, priv: priv, pub: pub, addr: addr, status: st, account: acc, genesis: gh}, nil
+	return &walletTarget{base: base, key: key, pub: pub, addr: addr, status: st, account: acc, genesis: gh}, nil
 }
 
 // txProvenance records where the preview's non-byte facts came from, so the
@@ -688,7 +682,11 @@ func (t *walletTarget) submit(tx *types.Tx, o txOptions, prov txProvenance) (rc 
 	// signature covers SigningHash(encodeBody), which is a function of the
 	// same bytes printed above; the only bytes added are the signature.
 	hash := built.tx.SigningHash(t.genesis)
-	built.tx.Sig = crypto.Sign(t.priv, hash[:])
+	sig, err := t.key.SignTxHash(hash[:])
+	if err != nil {
+		return txReceipt{}, false, fmt.Errorf("refusing to sign: %w", err)
+	}
+	built.tx.Sig = sig
 	rc, err = postTxHex(t.base+"/tx", built.tx.Encode())
 	if err != nil {
 		return txReceipt{}, false, err
@@ -776,20 +774,16 @@ func cmdSend(args []string) error {
 	// is a function of the key file alone, and state.applyTransfer refuses
 	// From == To (ErrSelfTransfer), so asking a node about it could only
 	// produce a transaction the chain rejects.
-	priv, err := keystore.Load(*keyPath)
+	key, err := keystore.LoadAny(*keyPath)
 	if err != nil {
 		return err
 	}
-	pub, ok := priv.Public().(ed25519.PublicKey)
-	if !ok {
-		return fmt.Errorf("key file %s holds no Ed25519 public key", *keyPath)
-	}
-	if from := types.AddressFromPub(pub); from == to {
+	if from := types.AddressFromPub(key.PublicKey); from == to {
 		return fmt.Errorf("--to %s is the sending key's own address: state.applyTransfer refuses a transfer to self (ErrSelfTransfer), so nothing was signed and no node was asked", to)
 	}
 
 	// The key checked above is the key that signs (audit W-4).
-	t, err := connectWalletNodeWithKey(*nodeURL, *keyPath, priv)
+	t, err := connectWalletNodeWithKey(*nodeURL, *keyPath, key)
 	if err != nil {
 		return err
 	}

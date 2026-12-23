@@ -30,7 +30,10 @@ var (
 // Address identifies an account: BLAKE3("b10coin-address" || pubkey)[:20].
 type Address [AddressSize]byte
 
-// AddressFromPub derives the address for an Ed25519 public key.
+// AddressFromPub derives the address for an account public key: a 32-byte
+// Ed25519 key or a 48-byte SHRINCS post-quantum key. The address commits to
+// the exact key bytes, so the two schemes cannot name the same account, and
+// the length is what Tx.VerifySignature uses to choose the verifier.
 func AddressFromPub(pub []byte) Address {
 	h := crypto.HashParts([]byte("b10coin-address"), pub)
 	var a Address

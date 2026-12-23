@@ -7,10 +7,17 @@ import (
 	"fmt"
 
 	"github.com/cti97/b10coincom/internal/crypto"
+	"github.com/cti97/b10coincom/internal/crypto/shrincs"
 )
 
 // ed25519PublicKeySize is the expected length of a proposer or signer key.
 const ed25519PublicKeySize = ed25519.PublicKeySize
+
+// PQTxContext is the SHRINCS context string for transactions. It keeps an
+// account key's transaction signatures separate from any other use of the same
+// post-quantum key. The chain identifier is already inside SigningHash; this is
+// the scheme's own domain tag on top of it.
+const PQTxContext = "b10coin-shrincs-tx-v1"
 
 var (
 	ErrUnsupportedTxType = errors.New("types: unsupported transaction type")
@@ -86,7 +93,16 @@ type Tx struct {
 	Epoch    uint64
 	PowNonce uint64
 
-	// Sig is the Ed25519 signature over SigningHash().
+	// Sig authenticates SigningHash(). Its scheme follows the length of
+	// PubKey: 32-byte Ed25519 keys sign with Ed25519 (64 bytes); 48-byte
+	// SHRINCS keys sign with the STATELESS mode of SHRINCS 0.2.0 (5,777 bytes).
+	// An Ed25519 key is never silently promoted or replayed as a SHRINCS key:
+	// the scheme is part of the public key's encoding, and AddressFromPub
+	// commits to those exact bytes.
+	//
+	// Post-quantum accounts are opt-in and can hold, receive and transfer
+	// sparks. They cannot bond: a bond seats its key in the consensus
+	// committee, whose votes are Ed25519 (state.applyBond refuses the rest).
 	Sig []byte
 }
 
@@ -143,8 +159,10 @@ func (tx *Tx) SigningHash(genesisHash [32]byte) [32]byte {
 // That is deliberate and was re-checked rather than changed. The audit's
 // concern - "the signer can produce unlimited valid IDs for one body and fill
 // the pool with copies" - does not hold: Ed25519 signing (crypto.Sign, hence
-// ed25519.Sign) is DETERMINISTIC, so a given key has exactly one signature
-// over a given SigningHash. Two byte-different valid encodings of "one body"
+// ed25519.Sign) is DETERMINISTIC, and a SHRINCS account signs in the
+// deterministic stateless mode (opt_rand = pk_seed), so a given key has
+// exactly one signature over a given SigningHash. Two byte-different valid
+// encodings of "one body"
 // therefore require two different signed bodies, i.e. two different
 // transactions, and those are bounded downstream by the mempool's per-sender
 // transfer cap and its rule that one sender may hold only one pending
@@ -180,6 +198,18 @@ func (tx *Tx) FramedSize() int {
 // the chain identifier and the body. genesisHash must be the genesis hash of
 // the chain this transaction is being judged for: a transaction signed for
 // another chain fails here, which is what makes it unreplayable there.
+//
+// The public key's LENGTH selects the signature scheme:
+//   - 32 bytes: Ed25519, exactly as before post-quantum accounts existed.
+//   - 48 bytes: SHRINCS 0.2.0, stateless mode only. VerifyStateless rejects the
+//     stateful format even when it would verify under Verify: the safety of a
+//     stateful leaf depends on the signer never reusing its counter, and no
+//     blockchain rule can establish that from a transaction.
+//
+// A key of any other length is refused before any signature work. Old
+// transactions, addresses and state roots are untouched: 32-byte keys take the
+// original path, and the wire encoding already carries variable-length
+// PubKey/Sig fields.
 func (tx *Tx) VerifySignature(genesisHash [32]byte) error {
 	if len(tx.PubKey) == 0 {
 		return fmt.Errorf("%w: missing public key", ErrBadSignature)
@@ -190,11 +220,26 @@ func (tx *Tx) VerifySignature(genesisHash [32]byte) error {
 	// SigningHash returns an array, which must be bound to a variable
 	// before it can be sliced (a call result is not addressable).
 	hash := tx.SigningHash(genesisHash)
-	if !crypto.Verify(tx.PubKey, hash[:], tx.Sig) {
-		return ErrBadSignature
+	switch len(tx.PubKey) {
+	case ed25519PublicKeySize:
+		if !crypto.Verify(tx.PubKey, hash[:], tx.Sig) {
+			return ErrBadSignature
+		}
+	case shrincs.PublicKeySize:
+		if !shrincs.VerifyStateless(hash[:], tx.Sig, []byte(PQTxContext), tx.PubKey) {
+			return ErrBadSignature
+		}
+	default:
+		return fmt.Errorf("%w: unsupported public key length %d (want 32-byte Ed25519 or 48-byte SHRINCS)", ErrBadSignature, len(tx.PubKey))
 	}
 	return nil
 }
+
+// IsValidatorKey reports whether pub is a key consensus can seat. Validator
+// votes, proposals, checkpoints and peer exchange are Ed25519, so only a
+// 32-byte Ed25519 public key may bond; a post-quantum account key holds and
+// transfers coins but is not a validator identity.
+func IsValidatorKey(pub []byte) bool { return len(pub) == ed25519PublicKeySize }
 
 // DecodeTx parses a canonical transaction encoding. It accepts the implemented
 // types 1..5 and rejects 0 and 6+ as ErrUnsupportedTxType, along with trailing

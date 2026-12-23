@@ -93,6 +93,13 @@ var (
 	// several bonds may accumulate to it (a single payment below it is cheap
 	// spam: one bond record per attacker-chosen key).
 	ErrStakeBelowMinimum = errors.New("state: the resulting bond is below the chain's minimum stake")
+	// ErrValidatorKeyNotEd25519 reports a Bond signed by an account whose key
+	// is not an Ed25519 validator key (for example a 48-byte SHRINCS
+	// post-quantum account key). A bond seats tx.PubKey in the committee, and
+	// consensus votes are Ed25519; admitting any other key would seat a
+	// validator that can never vote. Post-quantum accounts may hold, receive
+	// and transfer sparks, but not bond.
+	ErrValidatorKeyNotEd25519 = errors.New("state: a validator bond requires an Ed25519 key")
 	// ErrStakeCarriesFee reports an Unbond or Withdraw with a non-zero fee. An
 	// exit is deliberately free (see applyUnbond): a validator may hold nothing
 	// spendable, and an exit that needed a coin is one a zero-balance operator
@@ -314,6 +321,9 @@ func releaseHeightFor(height, unbondingEpochs, epochBlocks uint64) (uint64, erro
 // record. It is the admission path (M5 design decision 4): a bond is a signed,
 // fee-paying transaction ordered like any other, not a separate channel.
 func (s *State) applyBond(tx *types.Tx) error {
+	if !types.IsValidatorKey(tx.PubKey) {
+		return fmt.Errorf("%w: got a %d-byte key", ErrValidatorKeyNotEd25519, len(tx.PubKey))
+	}
 	if !s.stakeConfigured() {
 		return fmt.Errorf("%w: MinStake %d, UnbondingEpochs %d, EpochBlocks %d",
 			ErrStakeUnconfigured, s.params.MinStake, s.params.UnbondingEpochs, s.params.EpochBlocks)

@@ -305,12 +305,19 @@ seat address b10tleywhxwbe7uw54ty57hit34rf2pbjstmhk4j7i
 | Flag | Default | Meaning |
 |---|---|---|
 | `--out PATH` | `./b10coin.key` | key file to create; written with owner-only permissions and **never overwritten** (a second run on an existing path fails with `refusing to overwrite`) |
+| `--scheme NAME` | `ed25519` | `ed25519` (validator and everyday key, the original format) or `shrincs` (a post-quantum account key; see [Post-quantum accounts](#post-quantum-accounts-shrincs)) |
 
 The file is versioned JSON (`private_key`, `public_key`, creation time as
 hex key material in owner-readable form). Loading re-derives the public key
 and refuses a file whose two halves disagree, and refuses a file readable by
 group or others (`chmod 600` fixes it) — a key that leaks its permissions
 leaks its votes.
+
+`--scheme shrincs` writes the same owner-only, no-overwrite JSON file with a
+`"scheme": "shrincs"` field and an 82-byte SHRINCS secret key. It prints
+`public key` and `account` instead of `seat address` and says plainly that the
+key cannot be a validator seat. Old key files with no `scheme` field are
+Ed25519 keys.
 
 ### `b10coin node`
 
@@ -1570,8 +1577,8 @@ quorum threshold decide it.
   either. The cap's fixed point is 4 + 4 of a 16 total against the eight power-1
   fixture seats (`quorumFor(16) = 11`), so eight of sixteen power stayed live
   and the chain halted at the boundary — for over nine minutes, with no
-  transaction able to free the seats. With ONE such bond the same chain runs at
-  **exactly** quorum: the fixed point is 3 + 9 of 12, `quorumFor(12) = 9`, and
+transaction able to free the seats. With ONE such bond the same chain runs at
+**exactly** quorum: the fixed point is 3 + 9 of 12, `quorumFor(12) = 9`, and
   nine live seats supply 9 — one further failure anywhere below is fatal. A
   chain in that state now says so in its own log line (see
   [Consensus](#consensus)); it does not fix it.
@@ -1595,10 +1602,136 @@ balance. Every one of the three was admitted through `POST /tx` and appears in
 a block as an ordinary transaction, with the same signature binding a transfer
 has; a bond signed for another chain's genesis hash is refused there.
 
+## Post-quantum accounts (SHRINCS)
+
+b10coin's original accounts, addresses, validator seats and consensus
+signatures are Ed25519, which a sufficiently large quantum computer can break.
+The linked note [`anthropics/crypto-notes`](https://github.com/anthropics/crypto-notes),
+note 000011 *Notes on a design for a Bitcoin cryptography upgrade*, argues that
+protection against that future has to be an ordinary, spendable output from the
+first day — a backup that only exists after a migration is announced is too
+late, and a backup leaf must be usable without anyone's help. It builds that
+leaf from SHRINCS, a SHA-256-only signature scheme, and lists the pitfalls of
+its stateful signing mode (chapter 13) and the value of independent test
+vectors (chapter 14).
+
+This implementation adapts those ideas into an **opt-in post-quantum account**
+for b10coin. It is new account functionality, not a change to Ed25519 accounts:
+every existing key, transaction, address and state root is untouched.
+
+```text
+$ b10coin keygen --scheme shrincs --out pq.key
+key file     pq.key (owner-only 0600; regenerate elsewhere, never over this one)
+scheme       shrincs (SHRINCS 0.2.0, stateless; signature size 5777 bytes)
+public key   396047137d5c70c669521038fe0ed8a0c218798a0ea05f438e0103f2e170dc0559de1aa7e655ee0ed8d7cfd32ffc3616
+account      b10r7gebpfivmtq2eiymkeozio3sa4zexiebuzcjky
+
+$ b10coin claim --node http://127.0.0.1:8645 --key pq.key --yes   # or receive from any account
+$ b10coin send  --node http://127.0.0.1:8645 --key pq.key --to <b10 address> --amount 0.5 --yes
+```
+
+### What an account is
+
+- **Key and address format.** A SHRINCS public key is 48 bytes: `pk_seed |
+  sl_root | sf_root`, where `sl_root` is the stateless (SLH-DSA-style) root and
+  `sf_root` is the stateful FXMSS root. The parameters target a 128-bit
+  security level (`n = 16`, `d = 5`, `h' = 9`, `a = 13`, `k = 10`, `w = 16`).
+  The address is still the 20-byte
+  `BLAKE3("b10coin-address" || public_key)` used everywhere, so it renders as
+  an ordinary checksummed `b10…` address and can receive from any wallet.
+- **Wire format.** There is no new transaction type. `Tx.PubKey` carries the 48
+  bytes and `Tx.Sig` carries a 5,777-byte stateless SHRINCS signature (first
+  byte `0xff`, the stateless tree height). The encoding already uses
+  variable-length byte strings, so `Tx.Encode`/`DecodeTx` and the 1 MiB block
+  budget carry it unchanged.
+- **Which verifier runs.** `Tx.VerifySignature` selects the scheme by public
+  key length: 32 bytes is Ed25519 exactly as before; 48 bytes is SHRINCS. Any
+  other length is `ErrBadSignature` before cryptographic work. A SHRINCS
+  transaction is signed over the same `SigningHash(genesisHash)` as Ed25519
+  (so it is bound to the transaction body, type, fee, nonce and chain), under
+  the SHRINCS context string `b10coin-shrincs-tx-v1`. Signatures are
+  deterministic (stateless `opt_rand = pk_seed`), so one body still has one
+  transaction ID, as `Tx.ID`'s deduplication argument requires.
+- **Only the stateless mode is valid on chain.** `VerifyStateless` rejects a
+  stateful SHRINCS signature even though `shrincs.Verify` accepts it. A
+  stateful leaf is safe only while its signer never reuses its counter;
+  nothing in a transaction can prove that, and a few signatures under one leaf
+  reveal enough WOTS links to forge. Account keys therefore never use the
+  stateful tree; the key file's `sf_root` exists because the public-key format
+  commits to it. The library exposes the stateful mode only for the published
+  vectors and research use.
+- **Key-file checks.** A SHRINCS key file holds an 82-byte secret key (`seed |
+  sl_root | structure | sf_root`). `LoadAny` recomputes all 82 bytes from the
+  48-byte seed and the smallest balanced depth-1 tree, and compares both the
+  secret and recorded public keys. A supplied root that does not derive from
+  the seed is refused ([the note's "half a key" pitfall](https://github.com/anthropics/crypto-notes/tree/main/notes/000011-bitcoin-upgrade)),
+  and a post-quantum key handed to the validator-only `keystore.Load` fails
+  with `ErrWrongScheme`.
+- **The same `submit` envelope.** `send`, `balance`, `history` and `claim
+  --key` work with either key scheme. `submit` prints the transaction first,
+  enforces the fee ceiling and confirmation before signing, and signs the same
+  decoded bytes with `keystore.Key.SignTxHash`; for SHRINCS that is a
+  deterministic stateless signature, for Ed25519 it is byte-identical to
+  before. `POST /tx`'s body limit moved from 4 KiB to 64 KiB so the ~11.8 KiB
+  hex body of a SHRINCS transfer is not refused with 413 (audit O-8's
+  one-request bound still applies, far below the old 1 MiB).
+
+### Limits, stated plainly
+
+- **A post-quantum account cannot bond or be a validator seat in this
+  version.** `TxBond` seats `tx.PubKey` in the committee, and votes,
+  proposals, checkpoints and peer exchange are fixed Ed25519 structures. The
+  state machine refuses such a bond with `ErrValidatorKeyNotEd25519`, and the
+  mempool and `stake` verb refuse it earlier with the same reason. A PQ key can
+  hold, receive, transfer and claim sparks; `stake` with one signs nothing.
+- **No hybrid key and no on-chain disabling/tripwire rule.** The linked note
+  describes a Merkle tree of ECC and PQC leaves and a later rule that disables
+  ECC leaves. b10coin's addresses are hashes of one public key, not scripts;
+  adding leaves and a disabling rule would be a much larger consensus change.
+  A PQ account is simply an account whose every spend is authorised by
+  SHRINCS. To move existing Ed25519 coins to safety, generate a PQ key and
+  transfer to its address *before* Ed25519 is broken; that is the "spendable
+  from the first day" property in its simplest form.
+- **This build does not make the existing validator path post-quantum.** A
+  quantum adversary could still forge Ed25519 votes or keys. PQ accounts
+  protect only the coins held at their own addresses.
+- **Cost.** A stateless SHRINCS signature is 5,777 bytes (the encoded
+  transaction is ~5.9 KiB) against 64 bytes for Ed25519; a 1 MiB block holds
+  roughly 170 such transfers. Verification is a few thousand SHA-256 calls;
+  signing builds FORS and hypertree authentication paths and is far heavier
+  (benchmarks in `internal/crypto/shrincs`). This is a key for savings and
+  backup-sized transfers, not for high-frequency spending on a Raspberry Pi.
+- **Scope of the implementation.** `internal/crypto/shrincs` is written to be
+  read and is not constant-time and does not zeroize secret buffers; it is a
+  port of the note's reference Python, with no new external dependency (only
+  the standard library's SHA-256 and HMAC). The browser WASM wallet and
+  `internal/wallet` remain Ed25519-only. This is still a testnet.
+
+### How it is checked
+
+`internal/crypto/shrincs` runs all **166** published verifier vectors (68
+valid, 98 invalid, including wrong-length fields and the ten long rows) and
+reproduces the reference implementation byte for byte on key generation,
+deterministic and randomized stateless signing, and stateful signing for both
+tree shapes. `internal/types` checks the 48-byte/5,777-byte transaction path,
+canonical round-trip, chain binding, tamper refusal and the rejection of a
+stateful signature; `internal/keystore` checks generation, round-trip,
+owner-only permissions, tamper checks and the signer; `internal/state` and
+`internal/mempool` check that a PQ account can transfer but cannot bond; and
+`cmd/b10coin` drives `keygen --scheme shrincs`, `send` and the `stake` refusal.
+The live devnet run during development claimed faucet coins to a PQ address
+with `claim --key`, then sent 0.5 b10 from it to an Ed25519 address; the
+recipient was credited 50,000,000 sparks and the sender paid the 1-spark fee.
+
+The feature is a consensus extension: validators must run a build that
+contains it before they will accept PQ transactions. Blocks and state
+consisting only of Ed25519 transactions replay to the same roots as before.
+
 ## Architecture
 
-Twenty Go packages under `internal/` (the simulated transport is one of them,
-at `internal/transport/sim`), and the CLI in `cmd/b10coin`. Import direction is
+Twenty-three Go packages under `internal/` (including the nested
+`internal/crypto/shrincs` and the simulated transport `internal/transport/sim`),
+and the CLI in `cmd/b10coin`. Import direction is
 `cmd → devnet → {chain, node, simnet, consensus, transport, transport/tcp,
 relay, wire}` — the RPC layer is brought in by `cmd` alone, not by `devnet` —
 and
@@ -1613,7 +1746,7 @@ by `cmd` alone.
 
 | Package | Responsibility |
 |---|---|
-| `internal/crypto` | BLAKE3 over length-prefixed, domain-separated parts (`HashParts`); order-sensitive binary Merkle root; Ed25519 key generation, signing, verification |
+| `internal/crypto` | BLAKE3 over length-prefixed, domain-separated parts (`HashParts`); order-sensitive binary Merkle root; Ed25519 key generation, signing, verification. `internal/crypto/shrincs` adds the pure-Go SHRINCS 0.2.0 stateless/stateful signer and verifier for post-quantum accounts, checked against the 166 published vectors and the note's reference signer |
 | `internal/types` | Consensus structures (`Address`, `Tx`, `Header`, `Block`) and the canonical binary codec; the decoder rejects short buffers, trailing bytes, and non-minimal varints. A transaction's signed body carries its **fee** and is bound to a **chain identifier** (the genesis hash), so one transaction is not valid on two chains |
 | `internal/state` | Address → account state map; the transfer transition (chain-binding signature, nonce, minimum fee, balance rules, amount+fee overflow) applied atomically per block on a clone; the fee is burned; sorted-leaf Merkle state root; zero-value accounts pruned. M5 adds locked stake as separate state — bonds and unbonding records, the `Bond`/`Unbond`/`Withdraw` transitions with their cooldown, and `Committee()`: the top `CommitteeSize` bonds, ties by public-key bytes, power capped at a quarter in fixed-point passes |
 | `internal/genesis` | Protocol parameters, genesis hash and validation, the devnet and testnet configurations, deterministic public dev fixtures, and the keyless faucet address. M5 adds `ParseB10`/`FormatB10`, the exact integer b10↔sparks conversion the staking verbs use (never a float), and the staking parameters in `Params` |
@@ -1631,7 +1764,7 @@ by `cmd` alone.
 | `internal/wire` | The wire envelopes shared with the transport and the consensus syncer: HELLO and BLOCK_SYNC request/response codecs with their own signed hashes, and (M5) `PEER_EXCHANGE` — a bounded, canonical list of listening addresses inside a signed envelope (the advertising member's key, its height, and a signature over chain id, height and list; audit PX-1) |
 | `internal/simnet` | N validators over one simulated network, with recording taps, offline and equivocation helpers, catch-up and prefix-agreement assertions — the harness the eight seeded scenarios drive, and the multi-validator devnet with it; M5 adds the rotation fixture's `Unbond` submission through a committee's mempool and per-height committee access |
 | `internal/devnet` | The in-process devnet driver used by both the CLI acceptance commands and the tests: the single-node transfer, claim and double-claim-refusal scenario with replay verification, the multi-validator committee run reporting per-validator heights and agreement, the M5 rotation fixture and the committed-state Nakamoto series (`nakamoto.go`), and the real-TCP node (`tcpnode.go`) the `node` command's committee mode runs |
-| `internal/keystore` | The versioned JSON validator key file `keygen` writes and `--key` loads: owner-only permissions, public key re-derived and checked against the file, refusing a group- or world-readable key |
+| `internal/keystore` | The versioned JSON key file `keygen` writes and `--key` loads: owner-only permissions, public key re-derived and checked against the file, refusing a group- or world-readable key. `Generate`/`Load` remain Ed25519 validator keys; `GeneratePQ`/`LoadAny` add `"scheme": "shrincs"` account keys and re-derive every SHRINCS root from its seed |
 | `internal/version` | The semantic version constant (`0.1.0`) and `Build()`/`Identity`: the running binary's own VCS revision and modification state, read from `debug.ReadBuildInfo` (no second constant to bump). Rendered identically by `b10coin version` and the node startup banner |
 | `cmd/b10coin` | CLI entrypoint: `devnet`, `node`, `keygen`, `claim`, `balance`, `history`, `send`, `stake`, `unstake`, `withdraw`, `version`, `help` |
 
@@ -1991,6 +2124,11 @@ Implemented — modules M0 through M8:
   because a file that carries its own committee verifies against itself; the
   rotation-aware import is opt-in and documented as the downgrade it is (see
   *Rotated committees … (M8)* below).
+- **Post-quantum accounts (after M8)** — opt-in SHRINCS 0.2.0 accounts with
+  48-byte hash-based public keys and 5,777-byte stateless signatures, created
+  and used with `b10coin keygen --scheme shrincs`, `send`, `balance` and
+  `claim --key`. Existing Ed25519 accounts and consensus are unchanged; PQ
+  accounts cannot bond ([details](#post-quantum-accounts-shrincs)).
 
 Live three-seat testnet — the M4/M5 acceptance on real hardware, and what it
 found:

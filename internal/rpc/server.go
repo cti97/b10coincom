@@ -276,13 +276,17 @@ const (
 	// A refused request costs nothing and is told to retry (503).
 	maxConcurrentScans = 4
 
-	// maxTxBodyBytes bounds one POST /tx body (audit O-8). A canonical valid
-	// transaction is at most ~163 bytes (a transfer: type, 20-byte address,
-	// 33-byte framed 32-byte key, two u64s, 20-byte recipient, u64 amount,
-	// 65-byte framed 64-byte signature); 4096 bytes is 25x that, so no legal
-	// transaction is refused, while the previous 1 MiB let one request make
-	// every handler read 5,000 transactions' worth of bytes to reject one.
-	maxTxBodyBytes = 4096
+	// maxTxBodyBytes bounds one POST /tx body (audit O-8).
+	//
+	// An Ed25519 transfer is at most ~163 encoded bytes, so 4096 was 25x the
+	// old maximum. A post-quantum account's transfer carries a 48-byte SHRINCS
+	// public key and a 5,777-byte stateless SHRINCS signature: its canonical
+	// encoding is ~5,893 bytes and its hex body ~11,786 bytes, which the old
+	// 4096-byte bound refused with 413 before the transaction could be parsed.
+	// 64 KiB admits every stateless PQ transaction with room for the JSON
+	// quoting and surrounding whitespace a POST may add, and still keeps one
+	// request bounded far below the previous 1 MiB (audit O-8).
+	maxTxBodyBytes = 64 * 1024
 )
 
 type txBucket struct {

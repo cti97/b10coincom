@@ -23,6 +23,7 @@ import (
 	"github.com/cti97/b10coincom/internal/chain"
 	"github.com/cti97/b10coincom/internal/consensus"
 	"github.com/cti97/b10coincom/internal/crypto"
+	"github.com/cti97/b10coincom/internal/crypto/shrincs"
 	"github.com/cti97/b10coincom/internal/devnet"
 	"github.com/cti97/b10coincom/internal/faucet"
 	"github.com/cti97/b10coincom/internal/genesis"
@@ -110,7 +111,7 @@ func usage() {
 Usage:
   b10coin devnet --blocks N [--validators N] [--dir PATH] [--claims N]   Build and verify a local chain (or, with --validators given, a consensus devnet over the FIXTURE committee)
                  [--epoch-blocks N] [--rotate-demo] [--plot-nakamoto]   (epoch length, the rotation fixture, and the committed-state Nakamoto series)
-  b10coin keygen [--out PATH]                                            Generate this validator's key file (owner-only permissions; refuses to overwrite)
+  b10coin keygen [--out PATH] [--scheme ed25519|shrincs]                 Generate a key file (owner-only permissions; refuses to overwrite). ed25519 is the validator/everyday key; shrincs is a post-quantum account key (stateless hash-based signatures; not a validator or bond key)
   b10coin node   --dir PATH [--http ADDR] [--block-time DURATION]
                  [--peers ADDR,...] [--relay ADDR] [--listen ADDR]       Run the single-node devnet producer, or — with --peers/--relay/--listen — a consensus validator
                  [--advertise IP:PORT]                                  (the address peers should dial when --listen binds a wildcard, e.g. a forwarded port)
@@ -442,11 +443,30 @@ func validatorHeightsLine(h map[int]uint64) string {
 func cmdKeygen(args []string) error {
 	fs := flag.NewFlagSet("keygen", flag.ExitOnError)
 	out := fs.String("out", "./b10coin.key", "key file to write (created owner-only 0600; refuses to overwrite an existing file)")
+	scheme := fs.String("scheme", keystore.SchemeEd25519, "key scheme: ed25519 (default; validator and everyday account keys) or shrincs (post-quantum account key: hash-based stateless signatures, not a validator key)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unknown argument %q", fs.Arg(0))
+	}
+	if *scheme == keystore.SchemeSHRINCS {
+		_, key, err := keystore.GeneratePQ(*out)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("key file     %s (owner-only 0600; regenerate elsewhere, never over this one)\n", *out)
+		fmt.Printf("scheme       %s (SHRINCS 0.2.0, stateless; signature size %d bytes)\n", key.Scheme, shrincs.StatelessSignatureSize)
+		fmt.Printf("public key   %x\n", key.PublicKey)
+		fmt.Printf("account      %s\n", types.AddressFromPub(key.PublicKey))
+		fmt.Println()
+		fmt.Println("This is a post-quantum ACCOUNT key: it can receive and send transfers without")
+		fmt.Println("elliptic-curve signatures. It cannot be a validator seat or hold a stake bond in")
+		fmt.Println("this version; consensus votes are Ed25519.")
+		return nil
+	}
+	if *scheme != keystore.SchemeEd25519 {
+		return fmt.Errorf("--scheme %q: choose ed25519 (validator/everyday key) or shrincs (post-quantum account key)", *scheme)
 	}
 	_, priv, err := keystore.Generate(*out)
 	if err != nil {
@@ -966,6 +986,9 @@ func cmdStake(args []string) error {
 	t, err := connectWalletNode(*nodeURL, *keyPath)
 	if err != nil {
 		return err
+	}
+	if t.key.Scheme != keystore.SchemeEd25519 {
+		return fmt.Errorf("key file %s holds a %s post-quantum account key: it can receive and send transfers, but a bond seats its key in the consensus committee and consensus votes are Ed25519. Nothing was signed; use an Ed25519 key for stake", *keyPath, t.key.Scheme)
 	}
 	if t.status.MinStakeSparks == 0 {
 		return fmt.Errorf("the node reports min_stake_sparks 0: staking is not parameterised on that chain")
