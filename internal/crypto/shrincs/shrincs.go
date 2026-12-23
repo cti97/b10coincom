@@ -171,15 +171,6 @@ func readBits(data []byte, shift, b int) int {
 // word returns the i-th 16-byte word of data.
 func word(data []byte, i int) []byte { return data[wordSize*i : wordSize*(i+1)] }
 
-// words splits data into consecutive 16-byte words. The result aliases data.
-func words(data []byte) [][]byte {
-	out := make([][]byte, 0, len(data)/wordSize)
-	for i := 0; i < len(data); i += wordSize {
-		out = append(out, data[i:i+wordSize])
-	}
-	return out
-}
-
 // encodeMessage is FIPS 205's encoding of a context and a not-prehashed
 // message: the context length as two bytes, the context, the message.
 func encodeMessage(ctx, message []byte) []byte {
