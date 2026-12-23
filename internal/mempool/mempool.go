@@ -394,6 +394,13 @@ func (m *Mempool) admitStake(tx *types.Tx, st *state.State, headHeight uint64) e
 		return fmt.Errorf("%w: MinStake %d, UnbondingEpochs %d, EpochBlocks %d",
 			state.ErrStakeUnconfigured, p.MinStake, p.UnbondingEpochs, p.EpochBlocks)
 	}
+	// A bond seats tx.PubKey in the committee (state.applyBond), and consensus
+	// votes are Ed25519. Refuse a non-Ed25519 key here for the same reason the
+	// state refuses it: such a Bond can never apply, and parking it would only
+	// hold a slot. Transfers from the same post-quantum account are unaffected.
+	if tx.Type == types.TxBond && !types.IsValidatorKey(tx.PubKey) {
+		return fmt.Errorf("%w: got a %d-byte key", state.ErrValidatorKeyNotEd25519, len(tx.PubKey))
+	}
 	switch tx.Type {
 	case types.TxBond:
 		acc := st.Get(tx.From)
